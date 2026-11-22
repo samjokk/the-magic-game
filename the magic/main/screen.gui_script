@@ -1,0 +1,536 @@
+local run = require "game.run"
+local level = require "game.courtyard"
+local storage = require "game.storage"
+
+local function color(rgb, alpha)
+    return vmath.vector4(math.floor(rgb / 65536) / 255, math.floor(rgb / 256) % 256 / 255,
+        rgb % 256 / 255, alpha or 1)
+end
+
+local C = {
+    ink = color(0x15101e), panel = color(0x21192b), tile = color(0x2d2239),
+    hover = color(0x493454), border = color(0x5b4765), muted = color(0xbeaeca),
+    paper = color(0xf9ead3), gold = color(0xf3c591), purple = color(0xd3aaff),
+    rose = color(0xe3838d), teal = color(0x9ed3bc), dim = color(0x826d90),
+    white = color(0xffffff),
+}
+
+local function v(x, y)
+    return vmath.vector3(x, y, 0)
+end
+
+local function node(group, x, y, w, h, tint, layer)
+    local n = gui.new_box_node(v(x, y), v(w, h))
+    gui.set_layer(n, layer or "modal")
+    gui.set_color(n, tint or C.white)
+    group[#group + 1] = n
+    return n
+end
+
+local function sprite(group, texture, id, x, y, w, h, layer, tint)
+    local n = node(group, x, y, w, h, tint, layer)
+    gui.set_texture(n, texture)
+    gui.play_flipbook(n, id)
+    return n
+end
+
+local function label(group, value, x, y, size, tint, options)
+    options = options or {}
+    local n = gui.new_text_node(v(x, y), value)
+    gui.set_font(n, options.heading and "heading" or "body")
+    local scale = size / (options.heading and 48 or 24)
+    gui.set_scale(n, vmath.vector3(scale, scale, 1))
+    gui.set_color(n, tint)
+    gui.set_layer(n, options.layer or "modal")
+    if options.left then gui.set_pivot(n, gui.PIVOT_W) end
+    group[#group + 1] = n
+    return n
+end
+
+local function show(group, visible)
+    for _, n in ipairs(group) do gui.set_enabled(n, visible) end
+end
+
+local function set(n, x, y)
+    gui.set_position(n, v(x, y))
+end
+
+local function text(n, value)
+    if gui.get_text(n) ~= value then gui.set_text(n, value) end
+end
+
+local function border(group, x, y, w, h, fill, layer)
+    node(group, x, y, w + 2, h + 2, C.border, layer)
+    return node(group, x, y, w, h, fill, layer)
+end
+
+local function button(self, name, x, y, w, h, callback, style)
+    local group = self.modal
+    local fill = style == "primary" and C.purple or C.tile
+    if not callback then fill = C.panel end
+    local n = border(group, x, y, w, h, fill)
+    label(group, name, x, y, w < 85 and 12 or 16,
+        callback and (style == "primary" and C.ink or C.paper) or C.dim)
+    if callback then
+        self.buttons[#self.buttons + 1] = {
+            node = n, action = callback, normal = fill,
+            hover = style == "primary" and C.gold or C.hover,
+        }
+    end
+end
+
+local function frame(self, title, detail, w, h)
+    local g = self.modal
+    node(g, 480, 320, 960, 640, color(0x100b17, 0.80))
+    border(g, 480, 320, w, h, C.panel)
+    node(g, 480, 320 + h / 2, w, 3, C.gold)
+    label(g, title, 480, 320 + h / 2 - 42, 33, C.paper, { heading = true })
+    label(g, detail, 480, 320 + h / 2 - 76, 15, C.muted)
+end
+
+local function persist(self)
+    self.save_clock = 0
+    self.saved_ok = storage.write(self.store, self.state)
+    if self.save_status then
+        text(self.save_status, self.saved_ok and "Автосохранение" or "Ошибка сохранения")
+        gui.set_color(self.save_status, self.saved_ok and C.dim or C.rose)
+    end
+    return self.saved_ok
+end
+
+local screen
+local function enter(self, state)
+    self.state = state
+    self.remaining = run.remaining(state)
+    self.save_clock, self.step_remainder = 0, 0
+    self.saved_ok = self.store.saved ~= nil
+    screen(self, state.status)
+end
+
+local function start(self)
+    enter(self, run.new())
+    persist(self)
+end
+
+local function go_to_title(self)
+    if persist(self) then screen(self, "title") else screen(self, "save_error") end
+end
+
+local function inventory(self)
+    local p, g = self.state.progress, self.modal
+    frame(self, "Инвентарь", "Выбери слот заклинания или надень артефакт", 678, 492)
+    label(g, "МАГИЯ", 180, 457, 13, C.gold, { left = true })
+    label(g, "АРТЕФАКТЫ", 180, 226, 13, C.gold, { left = true })
+    for i, id in ipairs(run.spell_order) do
+        local spell, rank = run.spells[id], p.ranks[id]
+        local y = 426 - (i - 1) * 48
+        node(g, 480, y, 610, 40, C.tile)
+        sprite(g, "world", spell.icon, 205, y, 31, 31, nil, rank and C.white or C.dim)
+        label(g, spell.name, 232, y + 7, 16, rank and C.paper or C.muted, { left = true })
+        local cooldown = self.state.cooldowns[id] or 0
+        local detail = rank and ("Ранг " .. rank .. "   ·   " .. spell.damage * (1 + (rank - 1) * 0.2) .. " урона")
+            or "Ещё не найдено"
+        if spell.cooldown > 0 then
+            detail = detail .. (cooldown > 0 and string.format("   ·   %.1f с осталось", cooldown) or "   ·   откат 10 с")
+        end
+        label(g, detail, 232, y - 11, 12, C.muted, { left = true })
+        if rank then
+            for slot = 1, 2 do
+                local slot_id = slot
+                local active = p.slots[slot] == id
+                button(self, slot == 1 and "ЛКМ" or "ПКМ", 661 + (slot - 1) * 70, y, 60, 28,
+                    function()
+                        run.equip_spell(self.state, id, slot_id)
+                        persist(self)
+                        screen(self, "inventory")
+                    end, active and "primary")
+            end
+        end
+    end
+    for i, id in ipairs(run.artifact_order) do
+        local item, owned = run.artifacts[id], p.artifacts[id]
+        local y = 196 - (i - 1) * 48
+        node(g, 480, y, 610, 40, C.tile)
+        sprite(g, "world", item.icon, 205, y, 31, 31, nil, owned and C.white or C.dim)
+        label(g, item.name, 232, y + 7, 16, owned and C.paper or C.muted, { left = true })
+        label(g, owned and item.effect or "Ещё не найден", 232, y - 11, 12, C.muted, { left = true })
+        if owned then
+            button(self, p.active == id and "Снять" or "Надеть", 700, y, 116, 28, function()
+                run.equip_artifact(self.state, id)
+                persist(self)
+                screen(self, "inventory")
+            end, p.active == id and "primary")
+        end
+    end
+    button(self, "Вернуться в игру", 480, 102, 214, 34, function() screen(self, "play") end)
+end
+
+screen = function(self, name)
+    for _, n in ipairs(self.modal) do gui.delete_node(n) end
+    self.modal, self.buttons = {}, {}
+    self.mode = name
+    self.keys = {}
+    self.fire = {}
+    show(self.world, name ~= "title" and name ~= "new_confirm")
+    local g = self.modal
+
+    if name == "title" or name == "new_confirm" then
+        sprite(g, "cover", "cover", 480, 320, 960, 640)
+        node(g, 230, 320, 460, 640, color(0x140e20, 0.80))
+        if name == "new_confirm" then
+            frame(self, "Начать заново?", "Текущее прохождение будет заменено", 514, 222)
+            button(self, "Начать", 386, 278, 155, 42, function() start(self) end, "primary")
+            button(self, "Отмена", 574, 278, 155, 42, function() screen(self, "title") end)
+            return
+        end
+        label(g, "the magic", 76, 433, 64, C.paper, { left = true, heading = true })
+        node(g, 101, 377, 50, 2, C.gold)
+        label(g, "Двор школы магии", 76, 352, 22, C.gold, { left = true, heading = true })
+        local saved = self.store.saved or self.state
+        if saved then
+            button(self, "Продолжить", 200, 273, 248, 48, function()
+                enter(self, run.restore(self.store.saved or self.state))
+            end, "primary")
+            button(self, "Новая игра", 200, 211, 248, 46, function() screen(self, "new_confirm") end)
+        else
+            button(self, "Новая игра", 200, 273, 248, 48, function() start(self) end, "primary")
+        end
+        label(g, "WASD  Движение    ·    ЛКМ / ПКМ  Магия", 76, 105, 13, C.muted, { left = true })
+        label(g, "Пробел  Рывок    ·    I  Инвентарь", 76, 79, 13, C.muted, { left = true })
+    elseif name == "pause" then
+        frame(self, "Пауза", "Двор школы", 430, 300)
+        button(self, "Продолжить", 480, 337, 244, 43, function() screen(self, "play") end, "primary")
+        button(self, "Сохранить и выйти", 480, 280, 244, 43, function() go_to_title(self) end)
+    elseif name == "save_error" then
+        frame(self, "Ошибка сохранения", "Проверь доступ к хранилищу или продолжи игру", 550, 240)
+        button(self, "Повторить", 370, 276, 172, 44, function() go_to_title(self) end, "primary")
+        button(self, "Вернуться", 590, 276, 172, 44, function() screen(self, self.state.status) end)
+    elseif name == "inventory" then
+        inventory(self)
+    elseif name == "dead" then
+        frame(self, "Ты пал", "Повтор начнётся у входа во двор", 500, 264)
+        button(self, "Повторить уровень", 480, 318, 244, 43, function()
+            enter(self, run.retry(self.state))
+            persist(self)
+        end, "primary")
+        button(self, "Главное меню", 480, 261, 244, 41, function() go_to_title(self) end)
+    elseif name == "upgrade" then
+        local count = 0
+        for _, id in ipairs(run.spell_order) do
+            local rank = self.state.progress.ranks[id]
+            if rank and rank < 6 then count = count + 1 end
+        end
+        frame(self, "Двор очищен", "Выбери заклинание для улучшения", 520, 192 + count * 50)
+        local y = 320 + (192 + count * 50) / 2 - 120
+        for _, id in ipairs(run.spell_order) do
+            local rank = self.state.progress.ranks[id]
+            if rank and rank < 6 then
+                button(self, run.spells[id].name .. "   ·   Ранг " .. (rank + 1), 480, y, 330, 41, function()
+                    if run.upgrade(self.state, id) then
+                        persist(self)
+                        screen(self, "complete")
+                    end
+                end, "primary")
+                y = y - 50
+            end
+        end
+    elseif name == "complete" then
+        frame(self, "Уровень пройден", "Улучшение применено. Врата двора открыты.", 532, 260)
+        label(g, self.state.reward_found and "Амулет ученика найден" or "Амулет ученика остался во дворе",
+            480, 322, 15, C.gold)
+        button(self, "Главное меню", 480, 268, 234, 44, function() go_to_title(self) end, "primary")
+    end
+end
+
+local function make_scene(self)
+    local g = self.world
+    sprite(g, "court", "courtyard", 480, 320, 960, 502, "ground")
+    for _, rect in ipairs(level.gaps) do
+        sprite(g, "world", "gap", rect.x + rect.w / 2, rect.y + rect.h / 2, rect.w, rect.h, "props")
+    end
+    for _, rect in ipairs(level.walls) do
+        local cols, rows = math.ceil(rect.w / 45), math.ceil(rect.h / 42)
+        for col = 1, cols do
+            for row = 1, rows do
+                local w, h = rect.w / cols, rect.h / rows
+                sprite(g, "world", "wall", rect.x + (col - 0.5) * w, rect.y + (row - 0.5) * h, w, h, "props")
+            end
+        end
+    end
+    local sprigs = { {52,495}, {142,497}, {94,166}, {163,140}, {68,203},
+        {327,490}, {491,494}, {325,131}, {468,117}, {644,122},
+        {674,500}, {737,513}, {891,488}, {693,152}, {859,142}, {913,215} }
+    for i, spot in ipairs(sprigs) do
+        local size = 39 + (i % 4) * 7
+        sprite(g, "world", "bloom", spot[1], spot[2], size, size, "props")
+    end
+    for _, spot in ipairs({{57,338},{124,338},{385,483},{457,483},{856,334},{925,334}}) do
+        sprite(g, "world", "aura", spot[1], spot[2] + 8, 92, 92, "props", color(0xffbb70, 0.50))
+        sprite(g, "world", "lantern", spot[1], spot[2], 28, 34, "props")
+    end
+    self.traps = {}
+    for i, rect in ipairs(level.traps) do
+        local entry = { nodes = {} }
+        self.traps[i] = entry
+        local cols, rows = math.ceil(rect.w / 26), math.ceil(rect.h / 28)
+        for col = 1, cols do
+            for row = 1, rows do
+                local w, h = rect.w / cols, rect.h / rows
+                entry.nodes[#entry.nodes + 1] = sprite(g, "world", "spikes_idle", rect.x + (col - 0.5) * w,
+                    rect.y + (row - 0.5) * h, w, h, "props")
+            end
+        end
+    end
+    self.gate = sprite(g, "world", "gate_closed", level.exit.x, level.exit.y + 14, 70, 74, "props")
+    self.exit_label = label(g, "ВРАТА", level.exit.x, level.exit.y - 31, 11, C.gold, { layer = "props" })
+    label(g, "РЫВОК  ·  ПРОБЕЛ", 554, 300, 10, C.gold, { layer = "props" })
+    self.reward_glow = sprite(g, "world", "aura", level.reward.x, level.reward.y, 89, 89, "props", C.gold)
+    self.reward = sprite(g, "world", "amulet", level.reward.x, level.reward.y, 35, 35, "actors")
+    self.hero = sprite(g, "world", "hero", 0, 0, 50, 50, "actors")
+    self.mobs = {}
+    for i = 1, #level.enemies do
+        self.mobs[i] = {
+            body = sprite(g, "world", "mob", 0, 0, 40, 40, "actors"),
+            tell = sprite(g, "world", "circle", 0, 0, 84, 84, "props", C.rose),
+            bar = node(g, 0, 0, 26, 3, C.rose, "effects"),
+        }
+    end
+    self.shots, self.effects = {}, {}
+    for i = 1, 12 do
+        self.shots[i] = sprite(g, "world", "bolt", 0, 0, 26, 26, "effects")
+    end
+    for i = 1, 28 do
+        self.effects[i] = sprite(g, "world", "aura", 0, 0, 52, 52, "effects")
+    end
+
+    node(g, 480, 606, 960, 68, C.ink, "hud")
+    node(g, 480, 572, 960, 1, C.border, "hud")
+    node(g, 480, 36, 960, 72, C.ink, "hud")
+    node(g, 480, 72, 960, 1, C.border, "hud")
+    label(g, "ЗДОРОВЬЕ", 28, 620, 11, C.rose, { layer = "hud", left = true })
+    node(g, 112, 600, 166, 8, C.tile, "hud")
+    self.hp_bar = node(g, 29, 600, 166, 8, C.rose, "hud")
+    gui.set_pivot(self.hp_bar, gui.PIVOT_W)
+    self.hp_text = label(g, "", 28, 584, 10, C.muted, { layer = "hud", left = true })
+    label(g, "Двор школы", 480, 615, 25, C.paper, { heading = true, layer = "hud" })
+    label(g, "УРОВЕНЬ 01", 480, 589, 10, C.gold, { layer = "hud" })
+    self.objective = label(g, "", 727, 614, 14, C.paper, { layer = "hud", left = true })
+    self.save_status = label(g, "Автосохранение", 727, 591, 11, C.dim, { layer = "hud", left = true })
+    self.notice = label(g, "", 480, 94, 15, C.gold, { layer = "hud" })
+
+    label(g, "I   Инвентарь", 28, 46, 14, C.paper, { layer = "hud", left = true })
+    label(g, "Esc  Пауза", 28, 24, 12, C.muted, { layer = "hud", left = true })
+    self.slots = {}
+    for i, title in ipairs({ "ЛКМ", "ПКМ", "Артефакт" }) do
+        local x = 393 + (i - 1) * 87
+        border(g, x, 41, 54, 40, C.tile, "hud")
+        local icon = sprite(g, "world", "bolt", x, 41, 31, 31, "hud")
+        local empty = label(g, "—", x, 41, 17, C.dim, { layer = "hud" })
+        local timer = label(g, "", x, 41, 15, C.paper, { layer = "hud" })
+        label(g, title, x, 12, 11, C.muted, { layer = "hud" })
+        self.slots[i] = { icon = icon, empty = empty, timer = timer }
+    end
+    self.dash_text = label(g, "", 727, 44, 13, C.muted, { layer = "hud", left = true })
+    node(g, 783, 26, 112, 4, C.tile, "hud")
+    self.dash_bar = node(g, 727, 26, 112, 4, C.purple, "hud")
+    gui.set_pivot(self.dash_bar, gui.PIVOT_W)
+end
+
+local function art(n, id)
+    if gui.get_flipbook(n) ~= hash(id) then gui.play_flipbook(n, id) end
+end
+
+local fx_colors = {
+    ice = 0xa1ebf5, ring = 0xffa574, hit = 0xff9288, vanish = 0xe885a8,
+    pickup = 0xffd192, cast = 0xc898fb, dash = 0xc898fb, chain = 0xffda89,
+}
+
+local function draw_effect(n, fx)
+    local fraction = fx.life / fx.duration
+    local x, y = fx.x, fx.y
+    local size = 25 + (1 - fraction) * 43
+    local w, h, angle = size, size, 0
+    local id = "aura"
+    if fx.id == "ring" or fx.id == "dash" or fx.id == "pickup" then
+        id = "circle"
+        w = (fx.id == "ring" and 150 or 82) * (1.05 - fraction * 0.40)
+        h = w
+    elseif fx.id == "ice" or fx.id == "chain" then
+        local dx, dy = fx.tx - x, fx.ty - y
+        angle = math.deg(math.atan2(dy, dx))
+        if fx.id == "chain" then
+            x, y = x + dx / 2, y + dy / 2
+            w, h = math.sqrt(dx * dx + dy * dy) + 20, 23
+        else
+            id = "ice"
+            x, y = x + dx, y + dy
+            w, h = 70 + 35 * (1 - fraction), 74
+            angle = angle - 18
+        end
+    end
+    art(n, id)
+    gui.set_size(n, v(w, h))
+    gui.set_rotation(n, vmath.vector3(0, 0, angle))
+    gui.set_color(n, color(fx_colors[fx.id], fraction * 0.94))
+    set(n, x, y)
+end
+
+local function draw_scene(self)
+    local s, p = self.state, self.state.player
+    local cleared = self.remaining == 0
+    art(self.gate, cleared and "gate_open" or "gate_closed")
+    text(self.exit_label, cleared and "ВЫХОД" or "ВРАТА")
+    gui.set_color(self.exit_label, cleared and C.teal or C.gold)
+
+    for i, rect in ipairs(level.traps) do
+        local entry = self.traps[i]
+        local phase = run.trap_phase(s, rect)
+        if phase ~= entry.phase then
+            entry.phase = phase
+            for _, n in ipairs(entry.nodes) do art(n, "spikes_" .. phase) end
+        end
+    end
+    gui.set_enabled(self.reward, not s.reward_found)
+    gui.set_enabled(self.reward_glow, not s.reward_found)
+    set(self.reward, level.reward.x, level.reward.y + 3 * math.sin(s.time * 4))
+    set(self.hero, p.x, p.y + 11)
+    gui.set_scale(self.hero, vmath.vector3(p.facing, 1, 1))
+    gui.set_color(self.hero, p.hurt > 0 and math.floor(p.hurt * 22) % 2 == 1 and C.rose or C.white)
+    for i, enemy in ipairs(s.enemies) do
+        local mob = self.mobs[i]
+        local alive = enemy.hp > 0
+        gui.set_enabled(mob.body, alive)
+        gui.set_enabled(mob.tell, alive and enemy.attack > 0)
+        gui.set_enabled(mob.bar, alive and enemy.hp < 40)
+        if alive then
+            set(mob.body, enemy.x, enemy.y + 7 + math.sin(s.time * 7 + i) * 1.7)
+            gui.set_scale(mob.body, vmath.vector3(enemy.facing, 1, 1))
+            gui.set_color(mob.body, enemy.hit > 0 and C.rose or (enemy.slow > 0 and C.teal or C.white))
+            set(mob.tell, enemy.x, enemy.y)
+            gui.set_color(mob.tell, color(0xff967f, 1 - enemy.attack * 1.55))
+            set(mob.bar, enemy.x, enemy.y + 31)
+            gui.set_size(mob.bar, v(26 * enemy.hp / 40, 3))
+        end
+    end
+    for i, n in ipairs(self.shots) do
+        local shot = s.shots[i]
+        gui.set_enabled(n, shot ~= nil)
+        if shot then
+            art(n, shot.id)
+            set(n, shot.x, shot.y)
+            gui.set_rotation(n, vmath.vector3(0, 0, math.deg(math.atan2(shot.dy, shot.dx)) - 35))
+        end
+    end
+    for i, n in ipairs(self.effects) do
+        local fx = s.effects[#s.effects - i + 1]
+        gui.set_enabled(n, fx ~= nil)
+        if fx then draw_effect(n, fx) end
+    end
+    gui.set_size(self.hp_bar, v(166 * p.hp / 100, 8))
+    text(self.hp_text, string.format("%d / 100", math.ceil(p.hp)))
+    text(self.objective, cleared and "Врата открыты" or ("Хранители двора  ·  " .. self.remaining))
+    gui.set_color(self.objective, cleared and C.teal or C.paper)
+    text(self.notice, s.notice_time > 0 and s.notice or "")
+    text(self.dash_text, p.dash_cd > 0 and "Рывок восстанавливается" or "Рывок готов")
+    gui.set_size(self.dash_bar, v(112 * (1 - p.dash_cd), 4))
+    for i, slot in ipairs(self.slots) do
+        local id = i == 3 and s.progress.active or s.progress.slots[i]
+        local cooldown = id and (s.cooldowns[id] or 0) or 0
+        gui.set_enabled(slot.icon, id ~= false and id ~= nil)
+        gui.set_enabled(slot.empty, not id)
+        gui.set_enabled(slot.timer, cooldown > 0)
+        if id then art(slot.icon, id) end
+        gui.set_color(slot.icon, cooldown > 0 and C.dim or C.white)
+        if cooldown > 0 then text(slot.timer, string.format("%.1f", cooldown)) end
+    end
+end
+
+local function movement(keys)
+    return ((keys.right or keys.right_arrow) and 1 or 0) - ((keys.left or keys.left_arrow) and 1 or 0),
+        ((keys.up or keys.up_arrow) and 1 or 0) - ((keys.down or keys.down_arrow) and 1 or 0)
+end
+
+local actions = {}
+for _, name in ipairs({ "up", "down", "left", "right", "up_arrow", "down_arrow", "left_arrow",
+    "right_arrow", "primary", "secondary", "dash", "escape", "inventory", "confirm" }) do
+    actions[hash(name)] = name
+end
+
+function init(self)
+    self.world, self.modal = {}, {}
+    self.store = storage.open()
+    self.aim_x, self.aim_y = 480, 320
+    make_scene(self)
+    screen(self, "title")
+    msg.post(".", "acquire_input_focus")
+end
+
+function update(self, dt)
+    if self.mode == "title" or self.mode == "new_confirm" then return end
+    if self.mode == "play" then
+        local s = self.state
+        local step = 1 / 120
+        self.step_remainder = self.step_remainder + math.min(dt, 0.12)
+        local changed = false
+        while self.step_remainder >= step and s.status == "play" do
+            self.step_remainder = self.step_remainder - step
+            if self.fire[1] then run.cast(s, 1, self.aim_x, self.aim_y) end
+            if self.fire[2] then run.cast(s, 2, self.aim_x, self.aim_y) end
+            local dx, dy = movement(self.keys)
+            if run.step(s, step, dx, dy) then changed = true end
+        end
+        local remaining = run.remaining(s)
+        self.save_clock = self.save_clock + dt
+        if changed or remaining ~= self.remaining or self.save_clock >= 3 then persist(self) end
+        self.remaining = remaining
+        if s.status ~= "play" then screen(self, s.status) end
+    end
+    draw_scene(self)
+end
+
+function on_input(self, action_id, action)
+    if action.x and action.y then self.aim_x, self.aim_y = action.x, action.y end
+    local id = actions[action_id]
+    if self.mode ~= "play" then
+        for _, item in ipairs(self.buttons) do
+            local pointed = gui.pick_node(item.node, self.aim_x, self.aim_y)
+            gui.set_color(item.node, pointed and item.hover or item.normal)
+            if pointed and id == "primary" and action.pressed then
+                item.action()
+                return true
+            end
+        end
+        if action.pressed and id == "escape" then
+            if self.mode == "new_confirm" then screen(self, "title")
+            elseif self.mode == "pause" or self.mode == "inventory" then screen(self, "play") end
+        elseif action.pressed and id == "inventory" and self.mode == "inventory" then
+            screen(self, "play")
+        elseif action.pressed and id == "confirm" and self.mode == "title" then
+            if self.store.saved then enter(self, run.restore(self.store.saved)) else start(self) end
+        end
+        return true
+    end
+    if id == "primary" or id == "secondary" then
+        local slot = id == "primary" and 1 or 2
+        if action.pressed then
+            self.fire[slot] = true
+            run.cast(self.state, slot, self.aim_x, self.aim_y)
+        elseif action.released then self.fire[slot] = false end
+    elseif id == "dash" and action.pressed then
+        local dx, dy = movement(self.keys)
+        run.dash(self.state, dx, dy, self.aim_x, self.aim_y)
+    elseif id == "escape" and action.pressed then
+        persist(self)
+        screen(self, "pause")
+    elseif id == "inventory" and action.pressed then
+        screen(self, "inventory")
+    elseif id then
+        if action.pressed then self.keys[id] = true end
+        if action.released then self.keys[id] = nil end
+    end
+    return true
+end
+
+function final(self)
+    if self.state and self.mode ~= "title" and self.mode ~= "new_confirm" then persist(self) end
+end

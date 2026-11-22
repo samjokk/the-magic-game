@@ -1,0 +1,5 @@
+images {
+  image: "/art/cover.png"
+}
+extrude_borders: 2
+inner_padding: 2

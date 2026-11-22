@@ -1,0 +1,59 @@
+images {
+  image: "/art/amulet.png"
+}
+images {
+  image: "/art/aura.png"
+}
+images {
+  image: "/art/bloom.png"
+}
+images {
+  image: "/art/bolt.png"
+}
+images {
+  image: "/art/chain.png"
+}
+images {
+  image: "/art/circle.png"
+}
+images {
+  image: "/art/conductor.png"
+}
+images {
+  image: "/art/gap.png"
+}
+images {
+  image: "/art/gate_closed.png"
+}
+images {
+  image: "/art/gate_open.png"
+}
+images {
+  image: "/art/hero.png"
+}
+images {
+  image: "/art/ice.png"
+}
+images {
+  image: "/art/lantern.png"
+}
+images {
+  image: "/art/mob.png"
+}
+images {
+  image: "/art/ring.png"
+}
+images {
+  image: "/art/spikes_active.png"
+}
+images {
+  image: "/art/spikes_idle.png"
+}
+images {
+  image: "/art/spikes_warning.png"
+}
+images {
+  image: "/art/wall.png"
+}
+extrude_borders: 2
+inner_padding: 2

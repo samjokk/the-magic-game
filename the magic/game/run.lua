@@ -1,0 +1,420 @@
+local level = require "game.courtyard"
+local M = {}
+
+M.spells = {
+    bolt = { name = "Магический снаряд", icon = "bolt", damage = 20, cooldown = 0 },
+    ice = { name = "Ледяная волна", icon = "ice", damage = 30, cooldown = 10 },
+    chain = { name = "Цепная молния", icon = "chain", damage = 24, cooldown = 0 },
+    ring = { name = "Огненное кольцо", icon = "ring", damage = 28, cooldown = 0 },
+}
+M.spell_order = { "bolt", "ice", "chain", "ring" }
+M.artifacts = {
+    amulet = { name = "Амулет ученика", effect = "−15% входящего урона", icon = "amulet" },
+    conductor = { name = "Кольцо проводника", effect = "+15% урона заклинаний", icon = "conductor" },
+}
+M.artifact_order = { "amulet", "conductor" }
+
+local function copy(value)
+    if type(value) ~= "table" then return value end
+    local result = {}
+    for key, item in pairs(value) do result[key] = copy(item) end
+    return result
+end
+
+local function distance(x, y)
+    return math.sqrt(x * x + y * y)
+end
+
+local function unit(x, y)
+    local length = distance(x, y)
+    if length < 0.001 then return 0, 0 end
+    return x / length, y / length
+end
+
+local function clamp(value, low, high)
+    return math.min(high, math.max(low, value))
+end
+
+local function tick(timer, dt)
+    if timer <= dt + 0.000001 then return 0 end
+    return timer - dt
+end
+
+local function touches(rect, x, y, radius)
+    local dx = x - clamp(x, rect.x, rect.x + rect.w)
+    local dy = y - clamp(y, rect.y, rect.y + rect.h)
+    return dx * dx + dy * dy <= radius * radius
+end
+
+local function hits(rects, x, y, radius)
+    for _, rect in ipairs(rects) do
+        if touches(rect, x, y, radius) then return true end
+    end
+    return false
+end
+
+local function allowed(x, y, radius, dashing)
+    return x >= level.left + radius and x <= level.right - radius
+        and y >= level.bottom + radius and y <= level.top - radius
+        and not hits(level.walls, x, y, radius)
+        and (dashing or not hits(level.gaps, x, y, radius))
+end
+
+local function move(actor, dx, dy, radius, dashing)
+    if allowed(actor.x + dx, actor.y, radius, dashing) then actor.x = actor.x + dx end
+    if allowed(actor.x, actor.y + dy, radius, dashing) then actor.y = actor.y + dy end
+end
+
+local function fresh_attempt(progress)
+    local state = {
+        status = "play", time = 0, player = {
+            x = level.spawn.x, y = level.spawn.y, hp = 100, facing = 1,
+            safe_x = level.spawn.x, safe_y = level.spawn.y, hurt = 0, dash = 0, dash_cd = 0,
+            dash_x = 0, dash_y = 0,
+        },
+        enemies = {}, shots = {}, effects = {}, cooldowns = {}, cast_delay = 0,
+        progress = copy(progress), checkpoint = copy(progress),
+        reward_found = progress.artifacts[level.reward.id] == true,
+        notice = "", notice_time = 0,
+    }
+    for i, spawn in ipairs(level.enemies) do
+        state.enemies[i] = { x = spawn.x, y = spawn.y, hp = 40, facing = -1,
+            attack = 0, wait = 0, hit = 0, slow = 0 }
+    end
+    return state
+end
+
+function M.new()
+    return fresh_attempt({ ranks = { bolt = 1 }, slots = { "bolt", false },
+        artifacts = {}, active = false })
+end
+
+function M.retry(state)
+    return fresh_attempt(state.checkpoint)
+end
+
+function M.collect(state, id)
+    if M.artifacts[id] then
+        if state.progress.artifacts[id] then return false end
+        state.progress.artifacts[id] = true
+        state.notice = "Найден " .. M.artifacts[id].name .. "   ·   I — инвентарь"
+    elseif M.spells[id] then
+        if state.progress.ranks[id] then return false end
+        state.progress.ranks[id] = 1
+        state.notice = "Открыто заклинание «" .. M.spells[id].name .. "»"
+    else
+        return false
+    end
+    state.notice_time = 4
+    return true
+end
+
+function M.equip_spell(state, id, slot)
+    local progress = state.progress
+    if (slot ~= 1 and slot ~= 2) or not progress.ranks[id] then return false end
+    local other = 3 - slot
+    if progress.slots[slot] == id then
+        progress.slots[slot] = false
+    else
+        if progress.slots[other] == id then progress.slots[other] = progress.slots[slot] end
+        progress.slots[slot] = id
+    end
+    return true
+end
+
+function M.equip_artifact(state, id)
+    local progress = state.progress
+    if not progress.artifacts[id] then return false end
+    if progress.active == id then progress.active = false else progress.active = id end
+    return true
+end
+
+function M.remaining(state)
+    local result = 0
+    for _, enemy in ipairs(state.enemies) do
+        if enemy.hp > 0 then result = result + 1 end
+    end
+    return result
+end
+
+function M.upgrade(state, id)
+    local rank = state.progress.ranks[id]
+    if state.status ~= "upgrade" or not rank or rank >= 6 then return false end
+    state.progress.ranks[id] = rank + 1
+    state.status = "complete"
+    return true
+end
+
+function M.trap_phase(state, trap)
+    local cycle = (state.time + trap.phase) % 3.2
+    if cycle >= 2.35 then return "active" end
+    if cycle >= 1.65 then return "warning" end
+    return "idle"
+end
+
+local function effect(state, id, x, y, life, target_x, target_y)
+    state.effects[#state.effects + 1] = {
+        id = id, x = x, y = y, life = life, duration = life, tx = target_x, ty = target_y,
+    }
+end
+
+local function hurt_player(state, damage)
+    local player = state.player
+    if player.hurt > 0 then return end
+    if state.progress.active == "amulet" then damage = damage * 0.85 end
+    player.hp = math.max(0, player.hp - damage)
+    player.hurt = 0.65
+    if player.hp <= 0 then state.status = "dead" end
+end
+
+local function hurt_enemy(state, enemy, damage)
+    enemy.hp = math.max(0, enemy.hp - damage)
+    enemy.hit = 0.16
+    effect(state, enemy.hp == 0 and "vanish" or "hit", enemy.x, enemy.y + 9, 0.32)
+end
+
+local function deal(state, enemy, damage, id)
+    if id == "ice" then enemy.slow = 2 end
+    hurt_enemy(state, enemy, damage)
+end
+
+local function visible(x, y, target_x, target_y)
+    local steps = math.ceil(distance(target_x - x, target_y - y) / 10)
+    for i = 1, steps do
+        local t = i / steps
+        if hits(level.walls, x + (target_x - x) * t, y + (target_y - y) * t, 1) then return false end
+    end
+    return true
+end
+
+function M.cast(state, slot, aim_x, aim_y)
+    if state.status ~= "play" or state.cast_delay > 0 then return false end
+    local id = state.progress.slots[slot]
+    local spell = M.spells[id]
+    if not spell or (state.cooldowns[id] or 0) > 0 then return false end
+    local player = state.player
+    local dx, dy = unit(aim_x - player.x, aim_y - player.y)
+    if dx == 0 and dy == 0 then dx = player.facing end
+    if math.abs(dx) > 0.05 then player.facing = dx > 0 and 1 or -1 end
+    local damage = spell.damage * (1 + (state.progress.ranks[id] - 1) * 0.2)
+    if state.progress.active == "conductor" then damage = damage * 1.15 end
+
+    state.cast_delay = 0.4
+    state.cooldowns[id] = spell.cooldown
+    if id == "ring" or id == "ice" then
+        effect(state, id, player.x, player.y, 0.38, player.x + dx * 58, player.y + dy * 58)
+        for _, enemy in ipairs(state.enemies) do
+            local ex, ey = enemy.x - player.x, enemy.y - player.y
+            local reach = distance(ex, ey)
+            local in_cone = reach == 0 or (ex * dx + ey * dy) / reach >= 0.63
+            if enemy.hp > 0 and reach <= (id == "ring" and 78 or 115)
+                and (id == "ring" or in_cone) and visible(player.x, player.y, enemy.x, enemy.y) then
+                deal(state, enemy, damage, id)
+            end
+        end
+    else
+        state.shots[#state.shots + 1] = { id = id, x = player.x, y = player.y,
+            dx = dx, dy = dy, damage = damage, life = 0.9 }
+        effect(state, "cast", player.x + dx * 14, player.y + dy * 14, 0.2)
+    end
+    return true
+end
+
+function M.dash(state, dx, dy, aim_x, aim_y)
+    local player = state.player
+    if state.status ~= "play" or player.dash_cd > 0 then return false end
+    dx, dy = unit(dx, dy)
+    if dx == 0 and dy == 0 then dx, dy = unit(aim_x - player.x, aim_y - player.y) end
+    if dx == 0 and dy == 0 then dx = player.facing end
+    player.dash, player.dash_cd = 0.18, 1
+    player.dash_x, player.dash_y = dx, dy
+    effect(state, "dash", player.x, player.y, 0.32)
+    return true
+end
+
+local function chain(state, shot, primary)
+    local candidates = {}
+    for _, enemy in ipairs(state.enemies) do
+        if enemy ~= primary and enemy.hp > 0 then
+            local reach = distance(primary.x - enemy.x, primary.y - enemy.y)
+            if reach <= 112 and visible(primary.x, primary.y, enemy.x, enemy.y) then
+                candidates[#candidates + 1] = { enemy = enemy, reach = reach }
+            end
+        end
+    end
+    table.sort(candidates, function(a, b) return a.reach < b.reach end)
+    for i = 1, math.min(#candidates, 2) do
+        local enemy = candidates[i].enemy
+        effect(state, "chain", primary.x, primary.y, 0.24, enemy.x, enemy.y)
+        hurt_enemy(state, enemy, shot.damage * 0.5)
+    end
+end
+
+local function advance_shots(state, dt)
+    for i = #state.shots, 1, -1 do
+        local shot = state.shots[i]
+        local speed = shot.id == "chain" and 620 or 495
+        shot.x, shot.y = shot.x + shot.dx * speed * dt, shot.y + shot.dy * speed * dt
+        shot.life = shot.life - dt
+        if shot.life <= 0 or hits(level.walls, shot.x, shot.y, 3)
+            or shot.x < level.left or shot.x > level.right or shot.y < level.bottom or shot.y > level.top then
+            table.remove(state.shots, i)
+        else
+            for _, enemy in ipairs(state.enemies) do
+                if enemy.hp > 0 and distance(enemy.x - shot.x, enemy.y - shot.y) < 19 then
+                    hurt_enemy(state, enemy, shot.damage)
+                    if shot.id == "chain" then chain(state, shot, enemy) end
+                    table.remove(state.shots, i)
+                    break
+                end
+            end
+        end
+    end
+end
+
+local function advance_enemies(state, dt)
+    local player = state.player
+    for _, enemy in ipairs(state.enemies) do
+        if enemy.hp > 0 then
+            enemy.hit = math.max(0, enemy.hit - dt)
+            enemy.slow = math.max(0, enemy.slow - dt)
+            enemy.wait = math.max(0, enemy.wait - dt)
+            local dx, dy = player.x - enemy.x, player.y - enemy.y
+            local reach = distance(dx, dy)
+            if enemy.attack > 0 then
+                enemy.attack = math.max(0, enemy.attack - dt)
+                if enemy.attack == 0 then
+                    if reach < 43 and visible(enemy.x, enemy.y, player.x, player.y) then hurt_player(state, 14) end
+                    enemy.wait = 0.72
+                end
+            elseif reach < 33 and enemy.wait == 0 and visible(enemy.x, enemy.y, player.x, player.y) then
+                enemy.attack = 0.38
+            elseif reach > 27 and reach < 180 and enemy.wait == 0
+                and visible(enemy.x, enemy.y, player.x, player.y) then
+                local ux, uy = unit(dx, dy)
+                local speed = enemy.slow > 0 and 34 or 73
+                move(enemy, ux * speed * dt, uy * speed * dt, 12, false)
+                if math.abs(ux) > 0.05 then enemy.facing = ux > 0 and 1 or -1 end
+            end
+        end
+    end
+end
+
+function M.step(state, dt, dx, dy)
+    if state.status ~= "play" then return false end
+    local player = state.player
+    state.time = state.time + dt
+    state.notice_time = math.max(0, state.notice_time - dt)
+    state.cast_delay = tick(state.cast_delay, dt)
+    player.dash_cd = tick(player.dash_cd, dt)
+    player.hurt = math.max(0, player.hurt - dt)
+    for id, time in pairs(state.cooldowns) do state.cooldowns[id] = tick(time, dt) end
+    for i = #state.effects, 1, -1 do
+        local fx = state.effects[i]
+        fx.life = fx.life - dt
+        if fx.life <= 0 then table.remove(state.effects, i) end
+    end
+
+    local dashing = player.dash > 0
+    if dashing then
+        local travel = math.min(dt, player.dash)
+        move(player, player.dash_x * 595 * travel, player.dash_y * 595 * travel, 11, true)
+        player.dash = math.max(0, player.dash - travel)
+    else
+        dx, dy = unit(dx, dy)
+        if dx ~= 0 then player.facing = dx > 0 and 1 or -1 end
+        move(player, dx * 172 * dt, dy * 172 * dt, 11, false)
+    end
+    if not hits(level.gaps, player.x, player.y, 11) then
+        player.safe_x, player.safe_y = player.x, player.y
+    elseif player.dash == 0 then
+        player.hurt = 0
+        hurt_player(state, 20)
+        player.x, player.y = player.safe_x, player.safe_y
+    end
+
+    for _, trap in ipairs(level.traps) do
+        if M.trap_phase(state, trap) == "active" and touches(trap, player.x, player.y, 8) then
+            hurt_player(state, 18)
+        end
+    end
+    if state.status == "dead" then return true end
+    advance_shots(state, dt)
+    advance_enemies(state, dt)
+    if state.status == "dead" then return true end
+
+    local reward = level.reward
+    if not state.reward_found and distance(player.x - reward.x, player.y - reward.y) < 23 then
+        state.reward_found = true
+        M.collect(state, reward.id)
+        effect(state, "pickup", reward.x, reward.y, 0.8)
+        return true
+    end
+    if distance(player.x - level.exit.x, player.y - level.exit.y) < 30 then
+        if M.remaining(state) == 0 then
+            state.status = "upgrade"
+            return true
+        end
+        if state.notice_time == 0 then
+            state.notice = "Врата откроются, когда двор будет очищен"
+            state.notice_time = 2.6
+        end
+    end
+    return false
+end
+
+function M.snapshot(state)
+    local data = copy(state)
+    data.effects = {}
+    data.notice, data.notice_time = "", 0
+    return data
+end
+
+local function has_numbers(item, fields)
+    if type(item) ~= "table" then return false end
+    for _, field in ipairs(fields) do
+        local value = item[field]
+        if type(value) ~= "number" or value ~= value or math.abs(value) == math.huge then return false end
+    end
+    return true
+end
+
+local function valid_progress(progress)
+    if type(progress) ~= "table" or type(progress.ranks) ~= "table"
+        or type(progress.artifacts) ~= "table" or type(progress.slots) ~= "table" then return false end
+    if progress.active ~= false and not progress.artifacts[progress.active] then return false end
+    for id, rank in pairs(progress.ranks) do
+        if not M.spells[id] or type(rank) ~= "number" or rank % 1 ~= 0 or rank < 1 or rank > 6 then return false end
+    end
+    for slot = 1, 2 do
+        local id = progress.slots[slot]
+        if id ~= false and not progress.ranks[id] then return false end
+    end
+    return not progress.slots[1] or progress.slots[1] ~= progress.slots[2]
+end
+
+function M.restore(data)
+    if not has_numbers(data, { "time", "cast_delay" })
+        or not has_numbers(data.player, { "x", "y", "hp", "facing", "safe_x", "safe_y",
+            "hurt", "dash", "dash_cd", "dash_x", "dash_y" })
+        or not valid_progress(data.progress) or not valid_progress(data.checkpoint)
+        or type(data.enemies) ~= "table" or #data.enemies ~= #level.enemies
+        or type(data.shots) ~= "table" or type(data.cooldowns) ~= "table"
+        or type(data.reward_found) ~= "boolean" then return nil end
+    if data.status ~= "play" and data.status ~= "dead"
+        and data.status ~= "upgrade" and data.status ~= "complete" then return nil end
+    for _, enemy in ipairs(data.enemies) do
+        if not has_numbers(enemy, { "x", "y", "hp", "facing", "attack", "wait", "hit", "slow" }) then return nil end
+    end
+    for _, shot in ipairs(data.shots) do
+        if not has_numbers(shot, { "x", "y", "dx", "dy", "damage", "life" }) or not M.spells[shot.id] then return nil end
+    end
+    for id, timer in pairs(data.cooldowns) do
+        if not M.spells[id] or type(timer) ~= "number" or not (timer >= 0 and timer <= M.spells[id].cooldown) then
+            return nil
+        end
+    end
+    return M.snapshot(data)
+end
+
+return M

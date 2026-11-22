@@ -1,0 +1,15 @@
+script: "/main/screen.gui_script"
+fonts { name: "body" font: "/art/body.font" }
+fonts { name: "heading" font: "/art/heading.font" }
+textures { name: "world" texture: "/art/world.atlas" }
+textures { name: "cover" texture: "/art/cover.atlas" }
+textures { name: "court" texture: "/art/court.atlas" }
+layers { name: "ground" }
+layers { name: "props" }
+layers { name: "actors" }
+layers { name: "effects" }
+layers { name: "hud" }
+layers { name: "modal" }
+material: "/builtins/materials/gui.material"
+max_nodes: 1024
+adjust_reference: ADJUST_REFERENCE_PARENT

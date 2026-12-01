@@ -115,7 +115,7 @@ function M.collect(state, id)
     if M.artifacts[id] then
         if state.progress.artifacts[id] then return false end
         state.progress.artifacts[id] = true
-        state.notice = "Найден " .. M.artifacts[id].name .. "   ·   I — инвентарь"
+        state.notice = "Найден артефакт «" .. M.artifacts[id].name .. "»   ·   I — инвентарь"
     elseif M.spells[id] then
         if state.progress.ranks[id] then return false end
         state.progress.ranks[id] = 1
@@ -408,7 +408,7 @@ function M.step(state, dt, dx, dy)
             return true
         end
         if state.notice_time == 0 then
-            state.notice = "Врата откроются, когда двор будет очищен"
+            state.notice = level.locked
             state.notice_time = 2.6
         end
     end

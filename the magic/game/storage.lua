@@ -1,6 +1,6 @@
 local run = require "game.run"
 local M = {}
-local VERSION = 1
+local VERSION = 2
 
 local function path(index)
     return sys.get_save_file("the_magic", "courtyard_" .. index)

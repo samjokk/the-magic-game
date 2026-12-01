@@ -1,5 +1,11 @@
 images {
+  image: "/art/aqueduct.png"
+}
+images {
   image: "/art/courtyard.png"
+}
+images {
+  image: "/art/gallery.png"
 }
 extrude_borders: 2
 inner_padding: 2

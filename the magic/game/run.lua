@@ -1,4 +1,4 @@
-local level = require "game.courtyard"
+local levels = require "game.levels"
 local M = {}
 
 M.spells = {
@@ -13,6 +13,11 @@ M.artifacts = {
     conductor = { name = "Кольцо проводника", effect = "+15% урона заклинаний", icon = "conductor" },
 }
 M.artifact_order = { "amulet", "conductor" }
+M.enemy_hp = { mob = 40, archer = 48 }
+
+function M.max_hp(spawn)
+    return M.enemy_hp[spawn.kind or "mob"]
+end
 
 local function copy(value)
     if type(value) ~= "table" then return value end
@@ -53,40 +58,53 @@ local function hits(rects, x, y, radius)
     return false
 end
 
-local function allowed(x, y, radius, dashing)
+local function allowed(level, x, y, radius, dashing)
     return x >= level.left + radius and x <= level.right - radius
         and y >= level.bottom + radius and y <= level.top - radius
         and not hits(level.walls, x, y, radius)
         and (dashing or not hits(level.gaps, x, y, radius))
 end
 
-local function move(actor, dx, dy, radius, dashing)
-    if allowed(actor.x + dx, actor.y, radius, dashing) then actor.x = actor.x + dx end
-    if allowed(actor.x, actor.y + dy, radius, dashing) then actor.y = actor.y + dy end
+local function move(level, actor, dx, dy, radius, dashing)
+    if allowed(level, actor.x + dx, actor.y, radius, dashing) then actor.x = actor.x + dx end
+    if allowed(level, actor.x, actor.y + dy, radius, dashing) then actor.y = actor.y + dy end
+end
+
+function M.level(state)
+    return levels[state.progress.stage]
 end
 
 local function fresh_attempt(progress)
+    local level = levels[progress.stage]
     local state = {
         status = "play", time = 0, player = {
             x = level.spawn.x, y = level.spawn.y, hp = 100, facing = 1,
             safe_x = level.spawn.x, safe_y = level.spawn.y, hurt = 0, dash = 0, dash_cd = 0,
             dash_x = 0, dash_y = 0,
         },
-        enemies = {}, shots = {}, effects = {}, cooldowns = {}, cast_delay = 0,
+        enemies = {}, shots = {}, darts = {}, plates = {}, effects = {}, cooldowns = {}, cast_delay = 0,
         progress = copy(progress), checkpoint = copy(progress),
-        reward_found = progress.artifacts[level.reward.id] == true,
+        reward_found = progress.artifacts[level.reward.id] or progress.ranks[level.reward.id] ~= nil,
         notice = "", notice_time = 0,
     }
     for i, spawn in ipairs(level.enemies) do
-        state.enemies[i] = { x = spawn.x, y = spawn.y, hp = 40, facing = -1,
-            attack = 0, wait = 0, hit = 0, slow = 0 }
+        state.enemies[i] = { x = spawn.x, y = spawn.y, hp = M.max_hp(spawn), facing = -1,
+            attack = 0, wait = 0, hit = 0, slow = 0, tx = spawn.x, ty = spawn.y }
     end
+    for i = 1, #level.plates do state.plates[i] = -10 end
     return state
 end
 
 function M.new()
-    return fresh_attempt({ ranks = { bolt = 1 }, slots = { "bolt", false },
+    return fresh_attempt({ stage = 1, ranks = { bolt = 1 }, slots = { "bolt", false },
         artifacts = {}, active = false })
+end
+
+function M.advance(state)
+    if state.status ~= "complete" or not levels[state.progress.stage + 1] then return nil end
+    local progress = copy(state.progress)
+    progress.stage = progress.stage + 1
+    return fresh_attempt(progress)
 end
 
 function M.retry(state)
@@ -145,8 +163,13 @@ function M.upgrade(state, id)
     return true
 end
 
+function M.plate_down(state, index)
+    return state.time - state.plates[index] < 3
+end
+
 function M.trap_phase(state, trap)
-    local cycle = (state.time + trap.phase) % 3.2
+    local since = trap.plate and state.time - state.plates[trap.plate]
+    local cycle = since and (since < 1.55 and 1.65 + since or 0) or (state.time + trap.phase) % 3.2
     if cycle >= 2.35 then return "active" end
     if cycle >= 1.65 then return "warning" end
     return "idle"
@@ -178,7 +201,7 @@ local function deal(state, enemy, damage, id)
     hurt_enemy(state, enemy, damage)
 end
 
-local function visible(x, y, target_x, target_y)
+local function visible(level, x, y, target_x, target_y)
     local steps = math.ceil(distance(target_x - x, target_y - y) / 10)
     for i = 1, steps do
         local t = i / steps
@@ -192,7 +215,7 @@ function M.cast(state, slot, aim_x, aim_y)
     local id = state.progress.slots[slot]
     local spell = M.spells[id]
     if not spell or (state.cooldowns[id] or 0) > 0 then return false end
-    local player = state.player
+    local player, level = state.player, M.level(state)
     local dx, dy = unit(aim_x - player.x, aim_y - player.y)
     if dx == 0 and dy == 0 then dx = player.facing end
     if math.abs(dx) > 0.05 then player.facing = dx > 0 and 1 or -1 end
@@ -208,7 +231,7 @@ function M.cast(state, slot, aim_x, aim_y)
             local reach = distance(ex, ey)
             local in_cone = reach == 0 or (ex * dx + ey * dy) / reach >= 0.63
             if enemy.hp > 0 and reach <= (id == "ring" and 78 or 115)
-                and (id == "ring" or in_cone) and visible(player.x, player.y, enemy.x, enemy.y) then
+                and (id == "ring" or in_cone) and visible(level, player.x, player.y, enemy.x, enemy.y) then
                 deal(state, enemy, damage, id)
             end
         end
@@ -232,12 +255,12 @@ function M.dash(state, dx, dy, aim_x, aim_y)
     return true
 end
 
-local function chain(state, shot, primary)
+local function chain(state, level, shot, primary)
     local candidates = {}
     for _, enemy in ipairs(state.enemies) do
         if enemy ~= primary and enemy.hp > 0 then
             local reach = distance(primary.x - enemy.x, primary.y - enemy.y)
-            if reach <= 112 and visible(primary.x, primary.y, enemy.x, enemy.y) then
+            if reach <= 112 and visible(level, primary.x, primary.y, enemy.x, enemy.y) then
                 candidates[#candidates + 1] = { enemy = enemy, reach = reach }
             end
         end
@@ -250,7 +273,7 @@ local function chain(state, shot, primary)
     end
 end
 
-local function advance_shots(state, dt)
+local function advance_shots(state, level, dt)
     for i = #state.shots, 1, -1 do
         local shot = state.shots[i]
         local speed = shot.id == "chain" and 620 or 495
@@ -263,7 +286,7 @@ local function advance_shots(state, dt)
             for _, enemy in ipairs(state.enemies) do
                 if enemy.hp > 0 and distance(enemy.x - shot.x, enemy.y - shot.y) < 19 then
                     hurt_enemy(state, enemy, shot.damage)
-                    if shot.id == "chain" then chain(state, shot, enemy) end
+                    if shot.id == "chain" then chain(state, level, shot, enemy) end
                     table.remove(state.shots, i)
                     break
                 end
@@ -272,10 +295,11 @@ local function advance_shots(state, dt)
     end
 end
 
-local function advance_enemies(state, dt)
+local function advance_enemies(state, level, dt)
     local player = state.player
-    for _, enemy in ipairs(state.enemies) do
+    for i, enemy in ipairs(state.enemies) do
         if enemy.hp > 0 then
+            local archer = level.enemies[i].kind == "archer"
             enemy.hit = math.max(0, enemy.hit - dt)
             enemy.slow = math.max(0, enemy.slow - dt)
             enemy.wait = math.max(0, enemy.wait - dt)
@@ -283,26 +307,50 @@ local function advance_enemies(state, dt)
             local reach = distance(dx, dy)
             if enemy.attack > 0 then
                 enemy.attack = math.max(0, enemy.attack - dt)
-                if enemy.attack == 0 then
-                    if reach < 43 and visible(enemy.x, enemy.y, player.x, player.y) then hurt_player(state, 14) end
+                if enemy.attack == 0 and archer then
+                    local ux, uy = unit(enemy.tx - enemy.x, enemy.ty - enemy.y)
+                    state.darts[#state.darts + 1] = { x = enemy.x, y = enemy.y, dx = ux, dy = uy, life = 1.6 }
+                    enemy.wait = 1.3
+                elseif enemy.attack == 0 then
+                    if reach < 43 and visible(level, enemy.x, enemy.y, player.x, player.y) then hurt_player(state, 14) end
                     enemy.wait = 0.72
                 end
-            elseif reach < 33 and enemy.wait == 0 and visible(enemy.x, enemy.y, player.x, player.y) then
+            elseif archer then
+                if reach < 340 and enemy.wait == 0 and visible(level, enemy.x, enemy.y, player.x, player.y) then
+                    enemy.attack, enemy.tx, enemy.ty = 0.75, player.x, player.y
+                    if math.abs(dx) > 0.05 then enemy.facing = dx > 0 and 1 or -1 end
+                end
+            elseif reach < 33 and enemy.wait == 0 and visible(level, enemy.x, enemy.y, player.x, player.y) then
                 enemy.attack = 0.38
             elseif reach > 27 and reach < 180 and enemy.wait == 0
-                and visible(enemy.x, enemy.y, player.x, player.y) then
+                and visible(level, enemy.x, enemy.y, player.x, player.y) then
                 local ux, uy = unit(dx, dy)
                 local speed = enemy.slow > 0 and 34 or 73
-                move(enemy, ux * speed * dt, uy * speed * dt, 12, false)
+                move(level, enemy, ux * speed * dt, uy * speed * dt, 12, false)
                 if math.abs(ux) > 0.05 then enemy.facing = ux > 0 and 1 or -1 end
             end
         end
     end
 end
 
+local function advance_darts(state, level, dt)
+    local player = state.player
+    for i = #state.darts, 1, -1 do
+        local dart = state.darts[i]
+        dart.x, dart.y = dart.x + dart.dx * 270 * dt, dart.y + dart.dy * 270 * dt
+        dart.life = dart.life - dt
+        if distance(player.x - dart.x, player.y - dart.y) < 14 then
+            hurt_player(state, 12)
+            table.remove(state.darts, i)
+        elseif dart.life <= 0 or hits(level.walls, dart.x, dart.y, 3) then
+            table.remove(state.darts, i)
+        end
+    end
+end
+
 function M.step(state, dt, dx, dy)
     if state.status ~= "play" then return false end
-    local player = state.player
+    local player, level = state.player, M.level(state)
     state.time = state.time + dt
     state.notice_time = math.max(0, state.notice_time - dt)
     state.cast_delay = tick(state.cast_delay, dt)
@@ -318,12 +366,12 @@ function M.step(state, dt, dx, dy)
     local dashing = player.dash > 0
     if dashing then
         local travel = math.min(dt, player.dash)
-        move(player, player.dash_x * 595 * travel, player.dash_y * 595 * travel, 11, true)
+        move(level, player, player.dash_x * 595 * travel, player.dash_y * 595 * travel, 11, true)
         player.dash = math.max(0, player.dash - travel)
     else
         dx, dy = unit(dx, dy)
         if dx ~= 0 then player.facing = dx > 0 and 1 or -1 end
-        move(player, dx * 172 * dt, dy * 172 * dt, 11, false)
+        move(level, player, dx * 172 * dt, dy * 172 * dt, 11, false)
     end
     if not hits(level.gaps, player.x, player.y, 11) then
         player.safe_x, player.safe_y = player.x, player.y
@@ -333,14 +381,18 @@ function M.step(state, dt, dx, dy)
         player.x, player.y = player.safe_x, player.safe_y
     end
 
+    for i, plate in ipairs(level.plates) do
+        if not M.plate_down(state, i) and touches(plate, player.x, player.y, 6) then state.plates[i] = state.time end
+    end
     for _, trap in ipairs(level.traps) do
         if M.trap_phase(state, trap) == "active" and touches(trap, player.x, player.y, 8) then
             hurt_player(state, 18)
         end
     end
     if state.status == "dead" then return true end
-    advance_shots(state, dt)
-    advance_enemies(state, dt)
+    advance_shots(state, level, dt)
+    advance_enemies(state, level, dt)
+    advance_darts(state, level, dt)
     if state.status == "dead" then return true end
 
     local reward = level.reward
@@ -380,7 +432,7 @@ local function has_numbers(item, fields)
 end
 
 local function valid_progress(progress)
-    if type(progress) ~= "table" or type(progress.ranks) ~= "table"
+    if type(progress) ~= "table" or not levels[progress.stage] or type(progress.ranks) ~= "table"
         or type(progress.artifacts) ~= "table" or type(progress.slots) ~= "table" then return false end
     if progress.active ~= false and not progress.artifacts[progress.active] then return false end
     for id, rank in pairs(progress.ranks) do
@@ -397,14 +449,22 @@ function M.restore(data)
     if not has_numbers(data, { "time", "cast_delay" })
         or not has_numbers(data.player, { "x", "y", "hp", "facing", "safe_x", "safe_y",
             "hurt", "dash", "dash_cd", "dash_x", "dash_y" })
-        or not valid_progress(data.progress) or not valid_progress(data.checkpoint)
-        or type(data.enemies) ~= "table" or #data.enemies ~= #level.enemies
-        or type(data.shots) ~= "table" or type(data.cooldowns) ~= "table"
+        or not valid_progress(data.progress) or not valid_progress(data.checkpoint) then return nil end
+    local level = M.level(data)
+    if type(data.enemies) ~= "table" or #data.enemies ~= #level.enemies
+        or type(data.shots) ~= "table" or type(data.darts) ~= "table" or type(data.cooldowns) ~= "table"
+        or type(data.plates) ~= "table" or #data.plates ~= #level.plates
         or type(data.reward_found) ~= "boolean" then return nil end
     if data.status ~= "play" and data.status ~= "dead"
         and data.status ~= "upgrade" and data.status ~= "complete" then return nil end
     for _, enemy in ipairs(data.enemies) do
-        if not has_numbers(enemy, { "x", "y", "hp", "facing", "attack", "wait", "hit", "slow" }) then return nil end
+        if not has_numbers(enemy, { "x", "y", "hp", "facing", "attack", "wait", "hit", "slow", "tx", "ty" }) then return nil end
+    end
+    for _, dart in ipairs(data.darts) do
+        if not has_numbers(dart, { "x", "y", "dx", "dy", "life" }) then return nil end
+    end
+    for _, time in ipairs(data.plates) do
+        if type(time) ~= "number" or time ~= time then return nil end
     end
     for _, shot in ipairs(data.shots) do
         if not has_numbers(shot, { "x", "y", "dx", "dy", "damage", "life" }) or not M.spells[shot.id] then return nil end

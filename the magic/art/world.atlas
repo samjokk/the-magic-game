@@ -2,6 +2,12 @@ images {
   image: "/art/amulet.png"
 }
 images {
+  image: "/art/archer.png"
+}
+images {
+  image: "/art/arrow.png"
+}
+images {
   image: "/art/aura.png"
 }
 images {
@@ -39,6 +45,9 @@ images {
 }
 images {
   image: "/art/mob.png"
+}
+images {
+  image: "/art/plate.png"
 }
 images {
   image: "/art/ring.png"

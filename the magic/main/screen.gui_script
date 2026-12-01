@@ -1,5 +1,4 @@
 local run = require "game.run"
-local level = require "game.courtyard"
 local storage = require "game.storage"
 
 local function color(rgb, alpha)
@@ -98,9 +97,10 @@ local function persist(self)
     return self.saved_ok
 end
 
-local screen
+local screen, make_level
 local function enter(self, state)
     self.state = state
+    make_level(self)
     self.remaining = run.remaining(state)
     self.save_clock, self.step_remainder = 0, 0
     self.saved_ok = self.store.saved ~= nil
@@ -172,6 +172,7 @@ screen = function(self, name)
     self.keys = {}
     self.fire = {}
     show(self.world, name ~= "title" and name ~= "new_confirm")
+    show(self.scene, name ~= "title" and name ~= "new_confirm")
     local g = self.modal
 
     if name == "title" or name == "new_confirm" then
@@ -198,7 +199,7 @@ screen = function(self, name)
         label(g, "WASD  Движение    ·    ЛКМ / ПКМ  Магия", 76, 105, 13, C.muted, { left = true })
         label(g, "Пробел  Рывок    ·    I  Инвентарь", 76, 79, 13, C.muted, { left = true })
     elseif name == "pause" then
-        frame(self, "Пауза", "Двор школы", 430, 300)
+        frame(self, "Пауза", run.level(self.state).name, 430, 300)
         button(self, "Продолжить", 480, 337, 244, 43, function() screen(self, "play") end, "primary")
         button(self, "Сохранить и выйти", 480, 280, 244, 43, function() go_to_title(self) end)
     elseif name == "save_error" then
@@ -208,7 +209,7 @@ screen = function(self, name)
     elseif name == "inventory" then
         inventory(self)
     elseif name == "dead" then
-        frame(self, "Ты пал", "Повтор начнётся у входа во двор", 500, 264)
+        frame(self, "Ты пал", "Повтор начнётся у входа на уровень", 500, 264)
         button(self, "Повторить уровень", 480, 318, 244, 43, function()
             enter(self, run.retry(self.state))
             persist(self)
@@ -220,7 +221,7 @@ screen = function(self, name)
             local rank = self.state.progress.ranks[id]
             if rank and rank < 6 then count = count + 1 end
         end
-        frame(self, "Двор очищен", "Выбери заклинание для улучшения", 520, 192 + count * 50)
+        frame(self, run.level(self.state).cleared, "Выбери заклинание для улучшения", 520, 192 + count * 50)
         local y = 320 + (192 + count * 50) / 2 - 120
         for _, id in ipairs(run.spell_order) do
             local rank = self.state.progress.ranks[id]
@@ -235,69 +236,27 @@ screen = function(self, name)
             end
         end
     elseif name == "complete" then
-        frame(self, "Уровень пройден", "Улучшение применено. Врата двора открыты.", 532, 260)
-        label(g, self.state.reward_found and "Амулет ученика найден" or "Амулет ученика остался во дворе",
-            480, 322, 15, C.gold)
-        button(self, "Главное меню", 480, 268, 234, 44, function() go_to_title(self) end, "primary")
+        local level, next_state = run.level(self.state), run.advance(self.state)
+        frame(self, "Уровень пройден", level.complete, 532, 260)
+        label(g, self.state.reward_found and level.found or level.missed, 480, 322, 15, C.gold)
+        if next_state then
+            button(self, "Дальше", 480, 268, 234, 44, function()
+                enter(self, next_state)
+                persist(self)
+            end, "primary")
+        else
+            button(self, "Главное меню", 480, 268, 234, 44, function() go_to_title(self) end, "primary")
+        end
     end
 end
 
-local function make_scene(self)
+local function make_hud(self)
     local g = self.world
-    sprite(g, "court", "courtyard", 480, 320, 960, 502, "ground")
-    for _, rect in ipairs(level.gaps) do
-        sprite(g, "world", "gap", rect.x + rect.w / 2, rect.y + rect.h / 2, rect.w, rect.h, "props")
-    end
-    for _, rect in ipairs(level.walls) do
-        local cols, rows = math.ceil(rect.w / 45), math.ceil(rect.h / 42)
-        for col = 1, cols do
-            for row = 1, rows do
-                local w, h = rect.w / cols, rect.h / rows
-                sprite(g, "world", "wall", rect.x + (col - 0.5) * w, rect.y + (row - 0.5) * h, w, h, "props")
-            end
-        end
-    end
-    local sprigs = { {52,495}, {142,497}, {94,166}, {163,140}, {68,203},
-        {327,490}, {491,494}, {325,131}, {468,117}, {644,122},
-        {674,500}, {737,513}, {891,488}, {693,152}, {859,142}, {913,215} }
-    for i, spot in ipairs(sprigs) do
-        local size = 39 + (i % 4) * 7
-        sprite(g, "world", "bloom", spot[1], spot[2], size, size, "props")
-    end
-    for _, spot in ipairs({{57,338},{124,338},{385,483},{457,483},{856,334},{925,334}}) do
-        sprite(g, "world", "aura", spot[1], spot[2] + 8, 92, 92, "props", color(0xffbb70, 0.50))
-        sprite(g, "world", "lantern", spot[1], spot[2], 28, 34, "props")
-    end
-    self.traps = {}
-    for i, rect in ipairs(level.traps) do
-        local entry = { nodes = {} }
-        self.traps[i] = entry
-        local cols, rows = math.ceil(rect.w / 26), math.ceil(rect.h / 28)
-        for col = 1, cols do
-            for row = 1, rows do
-                local w, h = rect.w / cols, rect.h / rows
-                entry.nodes[#entry.nodes + 1] = sprite(g, "world", "spikes_idle", rect.x + (col - 0.5) * w,
-                    rect.y + (row - 0.5) * h, w, h, "props")
-            end
-        end
-    end
-    self.gate = sprite(g, "world", "gate_closed", level.exit.x, level.exit.y + 14, 70, 74, "props")
-    self.exit_label = label(g, "ВРАТА", level.exit.x, level.exit.y - 31, 11, C.gold, { layer = "props" })
-    label(g, "РЫВОК  ·  ПРОБЕЛ", 554, 300, 10, C.gold, { layer = "props" })
-    self.reward_glow = sprite(g, "world", "aura", level.reward.x, level.reward.y, 89, 89, "props", C.gold)
-    self.reward = sprite(g, "world", "amulet", level.reward.x, level.reward.y, 35, 35, "actors")
     self.hero = sprite(g, "world", "hero", 0, 0, 50, 50, "actors")
-    self.mobs = {}
-    for i = 1, #level.enemies do
-        self.mobs[i] = {
-            body = sprite(g, "world", "mob", 0, 0, 40, 40, "actors"),
-            tell = sprite(g, "world", "circle", 0, 0, 84, 84, "props", C.rose),
-            bar = node(g, 0, 0, 26, 3, C.rose, "effects"),
-        }
-    end
-    self.shots, self.effects = {}, {}
+    self.shots, self.darts, self.effects = {}, {}, {}
     for i = 1, 12 do
         self.shots[i] = sprite(g, "world", "bolt", 0, 0, 26, 26, "effects")
+        self.darts[i] = sprite(g, "world", "arrow", 0, 0, 30, 30, "effects")
     end
     for i = 1, 28 do
         self.effects[i] = sprite(g, "world", "aura", 0, 0, 52, 52, "effects")
@@ -312,8 +271,6 @@ local function make_scene(self)
     self.hp_bar = node(g, 29, 600, 166, 8, C.rose, "hud")
     gui.set_pivot(self.hp_bar, gui.PIVOT_W)
     self.hp_text = label(g, "", 28, 584, 10, C.muted, { layer = "hud", left = true })
-    label(g, "Двор школы", 480, 615, 25, C.paper, { heading = true, layer = "hud" })
-    label(g, "УРОВЕНЬ 01", 480, 589, 10, C.gold, { layer = "hud" })
     self.objective = label(g, "", 727, 614, 14, C.paper, { layer = "hud", left = true })
     self.save_status = label(g, "Автосохранение", 727, 591, 11, C.dim, { layer = "hud", left = true })
     self.notice = label(g, "", 480, 94, 15, C.gold, { layer = "hud" })
@@ -334,6 +291,74 @@ local function make_scene(self)
     node(g, 783, 26, 112, 4, C.tile, "hud")
     self.dash_bar = node(g, 727, 26, 112, 4, C.purple, "hud")
     gui.set_pivot(self.dash_bar, gui.PIVOT_W)
+end
+
+make_level = function(self)
+    for _, n in ipairs(self.scene) do gui.delete_node(n) end
+    self.scene = {}
+    local g, level = self.scene, run.level(self.state)
+    sprite(g, "court", level.backdrop, 480, 320, 960, 502, "ground")
+    if not level.backdrop_gaps then
+        for _, rect in ipairs(level.gaps) do
+            sprite(g, "world", "gap", rect.x + rect.w / 2, rect.y + rect.h / 2, rect.w, rect.h, "props")
+        end
+    end
+    for _, rect in ipairs(level.walls) do
+        local cols, rows = math.ceil(rect.w / 45), math.ceil(rect.h / 42)
+        for col = 1, cols do
+            for row = 1, rows do
+                local w, h = rect.w / cols, rect.h / rows
+                sprite(g, "world", "wall", rect.x + (col - 0.5) * w, rect.y + (row - 0.5) * h, w, h, "props")
+            end
+        end
+    end
+    for i, spot in ipairs(level.blooms) do
+        local size = 39 + (i % 4) * 7
+        sprite(g, "world", "bloom", spot[1], spot[2], size, size, "props")
+    end
+    for _, spot in ipairs(level.lanterns) do
+        sprite(g, "world", "aura", spot[1], spot[2] + 8, 92, 92, "props", color(0xffbb70, 0.50))
+        sprite(g, "world", "lantern", spot[1], spot[2], 28, 34, "props")
+    end
+    self.traps = {}
+    for i, rect in ipairs(level.traps) do
+        local entry = { nodes = {} }
+        self.traps[i] = entry
+        local cols, rows = math.ceil(rect.w / 26), math.ceil(rect.h / 28)
+        for col = 1, cols do
+            for row = 1, rows do
+                local w, h = rect.w / cols, rect.h / rows
+                entry.nodes[#entry.nodes + 1] = sprite(g, "world", "spikes_idle", rect.x + (col - 0.5) * w,
+                    rect.y + (row - 0.5) * h, w, h, "props")
+            end
+        end
+    end
+    self.plates = {}
+    for i, rect in ipairs(level.plates) do
+        self.plates[i] = sprite(g, "world", "plate", rect.x + rect.w / 2, rect.y + rect.h / 2, rect.w, rect.h, "props")
+    end
+    self.gate = sprite(g, "world", "gate_closed", level.exit.x, level.exit.y + 14, 70, 74, "props")
+    self.exit_label = level.gate_label and label(g, "ВРАТА", level.exit.x, level.exit.y - 31, 11, C.gold, { layer = "props" })
+    for _, hint in ipairs(level.hints) do
+        label(g, hint.text, hint.x, hint.y, 10, C.gold, { layer = "props" })
+    end
+    local reward = run.spells[level.reward.id] or run.artifacts[level.reward.id]
+    self.reward_glow = sprite(g, "world", "aura", level.reward.x, level.reward.y, 89, 89, "props", C.gold)
+    self.reward = sprite(g, "world", reward.icon, level.reward.x, level.reward.y, 35, 35, "actors")
+    self.mobs = {}
+    for i, spawn in ipairs(level.enemies) do
+        local archer = spawn.kind == "archer"
+        self.mobs[i] = {
+            archer = archer,
+            max_hp = run.max_hp(spawn),
+            body = sprite(g, "world", archer and "archer" or "mob", 0, 0, 40, 40, "actors"),
+            tell = archer and node(g, 0, 0, 340, 3, C.rose, "props")
+                or sprite(g, "world", "circle", 0, 0, 84, 84, "props", C.rose),
+            bar = node(g, 0, 0, 26, 3, C.rose, "effects"),
+        }
+    end
+    label(g, level.name, 480, 615, 25, C.paper, { heading = true, layer = "hud" })
+    label(g, string.format("УРОВЕНЬ %02d", level.number), 480, 589, 10, C.gold, { layer = "hud" })
 end
 
 local function art(n, id)
@@ -376,11 +401,13 @@ local function draw_effect(n, fx)
 end
 
 local function draw_scene(self)
-    local s, p = self.state, self.state.player
+    local s, p, level = self.state, self.state.player, run.level(self.state)
     local cleared = self.remaining == 0
     art(self.gate, cleared and "gate_open" or "gate_closed")
-    text(self.exit_label, cleared and "ВЫХОД" or "ВРАТА")
-    gui.set_color(self.exit_label, cleared and C.teal or C.gold)
+    if self.exit_label then
+        text(self.exit_label, cleared and "ВЫХОД" or "ВРАТА")
+        gui.set_color(self.exit_label, cleared and C.teal or C.gold)
+    end
 
     for i, rect in ipairs(level.traps) do
         local entry = self.traps[i]
@@ -389,6 +416,9 @@ local function draw_scene(self)
             entry.phase = phase
             for _, n in ipairs(entry.nodes) do art(n, "spikes_" .. phase) end
         end
+    end
+    for i, n in ipairs(self.plates) do
+        gui.set_color(n, run.plate_down(s, i) and C.rose or C.white)
     end
     gui.set_enabled(self.reward, not s.reward_found)
     gui.set_enabled(self.reward_glow, not s.reward_found)
@@ -401,15 +431,22 @@ local function draw_scene(self)
         local alive = enemy.hp > 0
         gui.set_enabled(mob.body, alive)
         gui.set_enabled(mob.tell, alive and enemy.attack > 0)
-        gui.set_enabled(mob.bar, alive and enemy.hp < 40)
+        gui.set_enabled(mob.bar, alive and enemy.hp < mob.max_hp)
         if alive then
             set(mob.body, enemy.x, enemy.y + 7 + math.sin(s.time * 7 + i) * 1.7)
             gui.set_scale(mob.body, vmath.vector3(enemy.facing, 1, 1))
             gui.set_color(mob.body, enemy.hit > 0 and C.rose or (enemy.slow > 0 and C.teal or C.white))
-            set(mob.tell, enemy.x, enemy.y)
-            gui.set_color(mob.tell, color(0xff967f, 1 - enemy.attack * 1.55))
+            if mob.archer then
+                local angle = math.atan2(enemy.ty - enemy.y, enemy.tx - enemy.x)
+                set(mob.tell, enemy.x + math.cos(angle) * 170, enemy.y + math.sin(angle) * 170)
+                gui.set_rotation(mob.tell, vmath.vector3(0, 0, math.deg(angle)))
+                gui.set_color(mob.tell, color(0xff967f, 1 - enemy.attack))
+            else
+                set(mob.tell, enemy.x, enemy.y)
+                gui.set_color(mob.tell, color(0xff967f, 1 - enemy.attack * 1.55))
+            end
             set(mob.bar, enemy.x, enemy.y + 31)
-            gui.set_size(mob.bar, v(26 * enemy.hp / 40, 3))
+            gui.set_size(mob.bar, v(26 * enemy.hp / mob.max_hp, 3))
         end
     end
     for i, n in ipairs(self.shots) do
@@ -421,6 +458,14 @@ local function draw_scene(self)
             gui.set_rotation(n, vmath.vector3(0, 0, math.deg(math.atan2(shot.dy, shot.dx)) - 35))
         end
     end
+    for i, n in ipairs(self.darts) do
+        local dart = s.darts[i]
+        gui.set_enabled(n, dart ~= nil)
+        if dart then
+            set(n, dart.x, dart.y)
+            gui.set_rotation(n, vmath.vector3(0, 0, math.deg(math.atan2(dart.dy, dart.dx))))
+        end
+    end
     for i, n in ipairs(self.effects) do
         local fx = s.effects[#s.effects - i + 1]
         gui.set_enabled(n, fx ~= nil)
@@ -428,7 +473,7 @@ local function draw_scene(self)
     end
     gui.set_size(self.hp_bar, v(166 * p.hp / 100, 8))
     text(self.hp_text, string.format("%d / 100", math.ceil(p.hp)))
-    text(self.objective, cleared and "Врата открыты" or ("Хранители двора  ·  " .. self.remaining))
+    text(self.objective, cleared and "Врата открыты" or (level.foes .. "  ·  " .. self.remaining))
     gui.set_color(self.objective, cleared and C.teal or C.paper)
     text(self.notice, s.notice_time > 0 and s.notice or "")
     text(self.dash_text, p.dash_cd > 0 and "Рывок восстанавливается" or "Рывок готов")
@@ -457,10 +502,10 @@ for _, name in ipairs({ "up", "down", "left", "right", "up_arrow", "down_arrow",
 end
 
 function init(self)
-    self.world, self.modal = {}, {}
+    self.world, self.scene, self.modal = {}, {}, {}
     self.store = storage.open()
     self.aim_x, self.aim_y = 480, 320
-    make_scene(self)
+    make_hud(self)
     screen(self, "title")
     msg.post(".", "acquire_input_focus")
 end

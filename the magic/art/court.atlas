@@ -7,5 +7,8 @@ images {
 images {
   image: "/art/gallery.png"
 }
+images {
+  image: "/art/greenhouse.png"
+}
 extrude_borders: 2
 inner_padding: 2

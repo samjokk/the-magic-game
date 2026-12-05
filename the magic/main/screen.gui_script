@@ -12,6 +12,7 @@ local C = {
     paper = color(0xf9ead3), gold = color(0xf3c591), purple = color(0xd3aaff),
     rose = color(0xe3838d), teal = color(0x9ed3bc), dim = color(0x826d90),
     white = color(0xffffff),
+    hedge = color(0x86bb83),
 }
 
 local function v(x, y)
@@ -307,7 +308,11 @@ make_level = function(self)
         for col = 1, cols do
             for row = 1, rows do
                 local w, h = rect.w / cols, rect.h / rows
-                sprite(g, "world", "wall", rect.x + (col - 0.5) * w, rect.y + (row - 0.5) * h, w, h, "props")
+                local x, y = rect.x + (col - 0.5) * w, rect.y + (row - 0.5) * h
+                sprite(g, "world", "wall", x, y, w, h, "props", rect.hedge and C.hedge)
+                if rect.hedge then
+                    sprite(g, "world", "bloom", x, y + 3, w, h, "props")
+                end
             end
         end
     end

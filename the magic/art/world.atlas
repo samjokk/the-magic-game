@@ -35,6 +35,9 @@ images {
   image: "/art/gate_open.png"
 }
 images {
+  image: "/art/greenhouse_flowers.png"
+}
+images {
   image: "/art/hero.png"
 }
 images {

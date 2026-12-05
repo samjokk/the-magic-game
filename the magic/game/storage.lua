@@ -11,7 +11,6 @@ local function restore(saved)
     if saved.version == VERSION then return run.restore(saved.run) end
     if saved.version ~= 2 or type(saved.run) ~= "table" then return nil end
 
-    -- До появления оранжереи галерея и акведук стояли в списке на одну позицию раньше.
     local data = saved.run
     for _, key in ipairs({ "progress", "checkpoint" }) do
         local progress = data[key]

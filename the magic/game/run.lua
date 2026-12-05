@@ -1,5 +1,7 @@
 local levels = require "game.levels"
 local M = {}
+local IRRIGATION_GATE_DELAY = 0.9
+local IRRIGATION_PLATE_RADIUS = 21
 
 M.spells = {
     bolt = { name = "Магический снаряд", icon = "bolt", damage = 20, cooldown = 0 },
@@ -58,16 +60,26 @@ local function hits(rects, x, y, radius)
     return false
 end
 
-local function allowed(level, x, y, radius, dashing)
+function M.irrigation_open(state)
+    local irrigation = state.irrigation
+    return irrigation and irrigation.bloom_at and state.time - irrigation.bloom_at >= IRRIGATION_GATE_DELAY
+end
+
+local function wall_hit(state, level, x, y, radius)
+    return hits(level.walls, x, y, radius)
+        or (level.irrigation and not M.irrigation_open(state) and touches(level.irrigation.gate, x, y, radius))
+end
+
+local function allowed(state, level, x, y, radius, dashing)
     return x >= level.left + radius and x <= level.right - radius
         and y >= level.bottom + radius and y <= level.top - radius
-        and not hits(level.walls, x, y, radius)
+        and not wall_hit(state, level, x, y, radius)
         and (dashing or not hits(level.gaps, x, y, radius))
 end
 
-local function move(level, actor, dx, dy, radius, dashing)
-    if allowed(level, actor.x + dx, actor.y, radius, dashing) then actor.x = actor.x + dx end
-    if allowed(level, actor.x, actor.y + dy, radius, dashing) then actor.y = actor.y + dy end
+local function move(state, level, actor, dx, dy, radius, dashing)
+    if allowed(state, level, actor.x + dx, actor.y, radius, dashing) then actor.x = actor.x + dx end
+    if allowed(state, level, actor.x, actor.y + dy, radius, dashing) then actor.y = actor.y + dy end
 end
 
 function M.level(state)
@@ -92,6 +104,7 @@ local function fresh_attempt(progress)
             attack = 0, wait = 0, hit = 0, slow = 0, tx = spawn.x, ty = spawn.y }
     end
     for i = 1, #level.plates do state.plates[i] = -10 end
+    if level.irrigation then state.irrigation = { count = 0 } end
     return state
 end
 
@@ -201,11 +214,11 @@ local function deal(state, enemy, damage, id)
     hurt_enemy(state, enemy, damage)
 end
 
-local function visible(level, x, y, target_x, target_y)
+local function visible(state, level, x, y, target_x, target_y)
     local steps = math.ceil(distance(target_x - x, target_y - y) / 10)
     for i = 1, steps do
         local t = i / steps
-        if hits(level.walls, x + (target_x - x) * t, y + (target_y - y) * t, 1) then return false end
+        if wall_hit(state, level, x + (target_x - x) * t, y + (target_y - y) * t, 1) then return false end
     end
     return true
 end
@@ -231,7 +244,7 @@ function M.cast(state, slot, aim_x, aim_y)
             local reach = distance(ex, ey)
             local in_cone = reach == 0 or (ex * dx + ey * dy) / reach >= 0.63
             if enemy.hp > 0 and reach <= (id == "ring" and 78 or 115)
-                and (id == "ring" or in_cone) and visible(level, player.x, player.y, enemy.x, enemy.y) then
+                and (id == "ring" or in_cone) and visible(state, level, player.x, player.y, enemy.x, enemy.y) then
                 deal(state, enemy, damage, id)
             end
         end
@@ -260,7 +273,7 @@ local function chain(state, level, shot, primary)
     for _, enemy in ipairs(state.enemies) do
         if enemy ~= primary and enemy.hp > 0 then
             local reach = distance(primary.x - enemy.x, primary.y - enemy.y)
-            if reach <= 112 and visible(level, primary.x, primary.y, enemy.x, enemy.y) then
+            if reach <= 112 and visible(state, level, primary.x, primary.y, enemy.x, enemy.y) then
                 candidates[#candidates + 1] = { enemy = enemy, reach = reach }
             end
         end
@@ -279,7 +292,7 @@ local function advance_shots(state, level, dt)
         local speed = shot.id == "chain" and 620 or 495
         shot.x, shot.y = shot.x + shot.dx * speed * dt, shot.y + shot.dy * speed * dt
         shot.life = shot.life - dt
-        if shot.life <= 0 or hits(level.walls, shot.x, shot.y, 3)
+        if shot.life <= 0 or wall_hit(state, level, shot.x, shot.y, 3)
             or shot.x < level.left or shot.x > level.right or shot.y < level.bottom or shot.y > level.top then
             table.remove(state.shots, i)
         else
@@ -312,21 +325,21 @@ local function advance_enemies(state, level, dt)
                     state.darts[#state.darts + 1] = { x = enemy.x, y = enemy.y, dx = ux, dy = uy, life = 1.6 }
                     enemy.wait = 1.3
                 elseif enemy.attack == 0 then
-                    if reach < 43 and visible(level, enemy.x, enemy.y, player.x, player.y) then hurt_player(state, 14) end
+                    if reach < 43 and visible(state, level, enemy.x, enemy.y, player.x, player.y) then hurt_player(state, 14) end
                     enemy.wait = 0.72
                 end
             elseif archer then
-                if reach < 340 and enemy.wait == 0 and visible(level, enemy.x, enemy.y, player.x, player.y) then
+                if reach < 340 and enemy.wait == 0 and visible(state, level, enemy.x, enemy.y, player.x, player.y) then
                     enemy.attack, enemy.tx, enemy.ty = 0.75, player.x, player.y
                     if math.abs(dx) > 0.05 then enemy.facing = dx > 0 and 1 or -1 end
                 end
-            elseif reach < 33 and enemy.wait == 0 and visible(level, enemy.x, enemy.y, player.x, player.y) then
+            elseif reach < 33 and enemy.wait == 0 and visible(state, level, enemy.x, enemy.y, player.x, player.y) then
                 enemy.attack = 0.38
             elseif reach > 27 and reach < 180 and enemy.wait == 0
-                and visible(level, enemy.x, enemy.y, player.x, player.y) then
+                and visible(state, level, enemy.x, enemy.y, player.x, player.y) then
                 local ux, uy = unit(dx, dy)
                 local speed = enemy.slow > 0 and 34 or 73
-                move(level, enemy, ux * speed * dt, uy * speed * dt, 12, false)
+                move(state, level, enemy, ux * speed * dt, uy * speed * dt, 12, false)
                 if math.abs(ux) > 0.05 then enemy.facing = ux > 0 and 1 or -1 end
             end
         end
@@ -342,15 +355,42 @@ local function advance_darts(state, level, dt)
         if distance(player.x - dart.x, player.y - dart.y) < 14 then
             hurt_player(state, 12)
             table.remove(state.darts, i)
-        elseif dart.life <= 0 or hits(level.walls, dart.x, dart.y, 3) then
+        elseif dart.life <= 0 or wall_hit(state, level, dart.x, dart.y, 3) then
             table.remove(state.darts, i)
         end
     end
 end
 
+local function step_irrigation(state, puzzle, previous_x, previous_y)
+    local irrigation, player = state.irrigation, state.player
+    if not puzzle or irrigation.bloom_at then return false end
+
+    for i, plate in ipairs(puzzle.plates) do
+        if distance(player.x - plate.x, player.y - plate.y) <= IRRIGATION_PLATE_RADIUS
+            and distance(previous_x - plate.x, previous_y - plate.y) > IRRIGATION_PLATE_RADIUS then
+            if i == 1 or i == irrigation.count + 1 then
+                irrigation.count = i
+                if i == #puzzle.plates then
+                    irrigation.bloom_at = state.time
+                    state.notice = "Оранжерея зацвела. Изгородь открывает проход!"
+                else
+                    state.notice = "Плита зажглась   ·   " .. i .. " / " .. #puzzle.plates
+                end
+            else
+                irrigation.count = 0
+                state.notice = "Порядок сбился. Вспомни, как растёт цветок"
+            end
+            state.notice_time = 3.2
+            return true
+        end
+    end
+    return false
+end
+
 function M.step(state, dt, dx, dy)
     if state.status ~= "play" then return false end
     local player, level = state.player, M.level(state)
+    local previous_x, previous_y = player.x, player.y
     state.time = state.time + dt
     state.notice_time = math.max(0, state.notice_time - dt)
     state.cast_delay = tick(state.cast_delay, dt)
@@ -366,12 +406,12 @@ function M.step(state, dt, dx, dy)
     local dashing = player.dash > 0
     if dashing then
         local travel = math.min(dt, player.dash)
-        move(level, player, player.dash_x * 595 * travel, player.dash_y * 595 * travel, 11, true)
+        move(state, level, player, player.dash_x * 595 * travel, player.dash_y * 595 * travel, 11, true)
         player.dash = math.max(0, player.dash - travel)
     else
         dx, dy = unit(dx, dy)
         if dx ~= 0 then player.facing = dx > 0 and 1 or -1 end
-        move(level, player, dx * 172 * dt, dy * 172 * dt, 11, false)
+        move(state, level, player, dx * 172 * dt, dy * 172 * dt, 11, false)
     end
     if not hits(level.gaps, player.x, player.y, 11) then
         player.safe_x, player.safe_y = player.x, player.y
@@ -395,8 +435,10 @@ function M.step(state, dt, dx, dy)
     advance_darts(state, level, dt)
     if state.status == "dead" then return true end
 
+    local irrigation_changed = step_irrigation(state, level.irrigation, previous_x, previous_y)
     local reward = level.reward
-    if not state.reward_found and distance(player.x - reward.x, player.y - reward.y) < 23 then
+    if not state.reward_found and (not level.irrigation or M.irrigation_open(state))
+        and distance(player.x - reward.x, player.y - reward.y) < 23 then
         state.reward_found = true
         M.collect(state, reward.id)
         effect(state, "pickup", reward.x, reward.y, 0.8)
@@ -412,7 +454,7 @@ function M.step(state, dt, dx, dy)
             state.notice_time = 2.6
         end
     end
-    return false
+    return irrigation_changed
 end
 
 function M.snapshot(state)
@@ -474,7 +516,29 @@ function M.restore(data)
             return nil
         end
     end
-    return M.snapshot(data)
+    local state = M.snapshot(data)
+    if level.irrigation then
+        local irrigation = state.irrigation
+        local plate_count = #level.irrigation.plates
+        if irrigation == nil then
+            irrigation = { count = 0 }
+            state.irrigation = irrigation
+            -- Изгородь могла бы запереть игрока, сохранившегося у тайника до добавления полива.
+            local gate, player = level.irrigation.gate, state.player
+            if state.reward_found or (player.x > level.reward.x - 64
+                and player.x <= gate.x + gate.w + 11 and player.y > gate.y - 27) then
+                irrigation.count, irrigation.bloom_at = plate_count, state.time - 4
+            end
+        elseif not has_numbers(irrigation, { "count" }) or irrigation.count % 1 ~= 0
+            or irrigation.count < 0 or irrigation.count > plate_count then
+            return nil
+        elseif irrigation.count == plate_count then
+            if not has_numbers(irrigation, { "bloom_at" }) or irrigation.bloom_at > state.time then return nil end
+        elseif irrigation.bloom_at ~= nil then
+            return nil
+        end
+    end
+    return state
 end
 
 return M

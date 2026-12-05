@@ -293,6 +293,58 @@ local function make_hud(self)
     gui.set_pivot(self.dash_bar, gui.PIVOT_W)
 end
 
+local function make_irrigation(group, puzzle)
+    local scene = { plates = {}, channels = {}, flowers = {}, hedge = {} }
+    local source = puzzle.channels[1]
+    for i, path in ipairs(puzzle.channels) do
+        local x, y, tx, ty = unpack(path)
+        local dx, dy = tx - x, ty - y
+        node(group, x + dx / 2, y + dy / 2, math.abs(dx) + 5, math.abs(dy) + 5, color(0x102625), "ground")
+        scene.channels[i] = {
+            x = x, y = y, dx = dx, dy = dy,
+            delay = (math.abs(x - source[1]) + math.abs(y - source[2])) / 440,
+            duration = (math.abs(dx) + math.abs(dy)) / 440,
+            water = node(group, x, y, 3, 3, color(0x72c8bf, 0.75), "ground"),
+        }
+    end
+    for i, spot in ipairs(puzzle.flowers) do
+        local x, y = spot[1], spot[2]
+        local size = 24 + i % 4 * 5
+        scene.flowers[i] = {
+            delay = 0.24 + (math.abs(x - source[1]) + math.abs(y - source[2])) / 430,
+            petals = sprite(group, "world", "greenhouse_flowers", x, y, size, size, "ground"),
+        }
+    end
+
+    local gate = puzzle.gate
+    for i = 1, 2 do
+        local x, y = gate.x + gate.w / 2, gate.y + gate.h * (i * 2 - 1) / 4
+        scene.hedge[i] = {
+            x = x, y = y, direction = i * 2 - 3,
+            wall = sprite(group, "world", "wall", x, y, gate.w, gate.h / 2, "props", C.hedge),
+            leaves = sprite(group, "world", "bloom", x, y, gate.w, gate.h / 2, "props"),
+        }
+    end
+    border(group, gate.x + 98, gate.y + 48, 96, 20, C.ink, "props")
+    scene.gate_label = label(group, "ИЗГОРОДЬ", gate.x + 98, gate.y + 48, 10, C.gold, { layer = "props" })
+
+    local sign = puzzle.sign
+    border(group, sign.x, sign.y, 268, 62, color(0x162723, 0.95), "props")
+    scene.status = label(group, "", sign.x, sign.y + 19, 12, C.gold, { layer = "props" })
+    label(group, "Встань на три плиты по порядку", sign.x, sign.y + 1, 11, C.paper, { layer = "props" })
+    label(group, "Сначала полей. Цветок — после листа.", sign.x, sign.y - 17, 11, C.muted, { layer = "props" })
+    for i, plate in ipairs(puzzle.plates) do
+        local x, y = plate.x, plate.y
+        scene.plates[i] = {
+            glow = sprite(group, "world", "aura", x, y, 65, 65, "props"),
+            tile = sprite(group, "world", "plate", x, y, 38, 38, "props"),
+        }
+        border(group, x, y - 28, 62, 16, C.ink, "props")
+        label(group, plate.name, x, y - 28, 10, color(plate.color), { layer = "props" })
+    end
+    return scene
+end
+
 make_level = function(self)
     for _, n in ipairs(self.scene) do gui.delete_node(n) end
     self.scene = {}
@@ -324,6 +376,7 @@ make_level = function(self)
         sprite(g, "world", "aura", spot[1], spot[2] + 8, 92, 92, "props", color(0xffbb70, 0.50))
         sprite(g, "world", "lantern", spot[1], spot[2], 28, 34, "props")
     end
+    self.irrigation = level.irrigation and make_irrigation(g, level.irrigation)
     self.traps = {}
     for i, rect in ipairs(level.traps) do
         local entry = { nodes = {} }
@@ -404,6 +457,49 @@ local function draw_effect(n, fx)
     set(n, x, y)
 end
 
+local function draw_irrigation(scene, state, puzzle)
+    local irrigation = state.irrigation
+    local open = run.irrigation_open(state)
+    local elapsed = irrigation.bloom_at and state.time - irrigation.bloom_at or -1
+    for _, channel in ipairs(scene.channels) do
+        local fill = math.min(1, (elapsed - channel.delay) / channel.duration)
+        gui.set_enabled(channel.water, fill > 0)
+        if fill > 0 then
+            gui.set_size(channel.water, v(math.abs(channel.dx * fill) + 3, math.abs(channel.dy * fill) + 3))
+            set(channel.water, channel.x + channel.dx * fill / 2, channel.y + channel.dy * fill / 2)
+        end
+    end
+    for _, flower in ipairs(scene.flowers) do
+        local growth = math.min(1, (elapsed - flower.delay) / 0.38)
+        gui.set_enabled(flower.petals, growth > 0)
+        if growth > 0 then
+            local scale = growth * (2 - growth)
+            gui.set_scale(flower.petals, vmath.vector3(scale, scale, 1))
+            gui.set_color(flower.petals, color(0xffffff, math.min(1, growth * 2)))
+        end
+    end
+    local retreat = math.min(1, math.max(0, (elapsed - 0.4) * 2))
+    for _, hedge in ipairs(scene.hedge) do
+        local y = hedge.y + hedge.direction * retreat * 14
+        gui.set_enabled(hedge.wall, not open)
+        gui.set_enabled(hedge.leaves, not open)
+        local scale = vmath.vector3(1 - retreat, 1 - retreat, 1)
+        gui.set_scale(hedge.wall, scale)
+        gui.set_scale(hedge.leaves, scale)
+        set(hedge.wall, hedge.x, y)
+        set(hedge.leaves, hedge.x, y)
+    end
+    text(scene.gate_label, open and "← К ТАЙНИКУ" or "ИЗГОРОДЬ")
+    text(scene.status, irrigation.bloom_at and "ОРАНЖЕРЕЯ ЦВЕТЁТ"
+        or string.format("ПОЛИВ  ·  %d / %d", irrigation.count, #puzzle.plates))
+    for i, plate in ipairs(scene.plates) do
+        local active = i <= irrigation.count
+        local tint = puzzle.plates[i].color
+        gui.set_color(plate.glow, color(tint, active and 0.9 or 0.34))
+        gui.set_color(plate.tile, active and color(tint) or C.white)
+    end
+end
+
 local function draw_scene(self)
     local s, p, level = self.state, self.state.player, run.level(self.state)
     local cleared = self.remaining == 0
@@ -424,8 +520,10 @@ local function draw_scene(self)
     for i, n in ipairs(self.plates) do
         gui.set_color(n, run.plate_down(s, i) and C.rose or C.white)
     end
-    gui.set_enabled(self.reward, not s.reward_found)
-    gui.set_enabled(self.reward_glow, not s.reward_found)
+    if self.irrigation then draw_irrigation(self.irrigation, s, level.irrigation) end
+    local show_reward = not s.reward_found and (not self.irrigation or run.irrigation_open(s))
+    gui.set_enabled(self.reward, show_reward)
+    gui.set_enabled(self.reward_glow, show_reward)
     set(self.reward, level.reward.x, level.reward.y + 3 * math.sin(s.time * 4))
     set(self.hero, p.x, p.y + 11)
     gui.set_scale(self.hero, vmath.vector3(p.facing, 1, 1))

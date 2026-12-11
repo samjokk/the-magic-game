@@ -15,10 +15,14 @@ M.artifacts = {
     conductor = { name = "Кольцо проводника", effect = "+15% урона заклинаний", icon = "conductor" },
 }
 M.artifact_order = { "amulet", "conductor" }
-M.enemy_hp = { mob = 40, archer = 48 }
+M.foes = {
+    mob = { hp = 40, reach = 33, area = 43, windup = 0.38, rest = 0.72, sight = 180, speed = 73, slowed = 34, damage = 14 },
+    archer = { hp = 48, reach = 340, windup = 0.75, rest = 1.3 },
+    guard = { hp = 160, reach = 50, area = 72, windup = 0.9, rest = 1.4, sight = 220, speed = 50, slowed = 24, damage = 22 },
+}
 
-function M.max_hp(spawn)
-    return M.enemy_hp[spawn.kind or "mob"]
+function M.foe(spawn)
+    return M.foes[spawn.kind or "mob"]
 end
 
 local function copy(value)
@@ -100,7 +104,7 @@ local function fresh_attempt(progress)
         notice = "", notice_time = 0,
     }
     for i, spawn in ipairs(level.enemies) do
-        state.enemies[i] = { x = spawn.x, y = spawn.y, hp = M.max_hp(spawn), facing = -1,
+        state.enemies[i] = { x = spawn.x, y = spawn.y, hp = M.foe(spawn).hp, facing = -1,
             attack = 0, wait = 0, hit = 0, slow = 0, tx = spawn.x, ty = spawn.y }
     end
     for i = 1, #level.plates do state.plates[i] = -10 end
@@ -313,6 +317,7 @@ local function advance_enemies(state, level, dt)
     for i, enemy in ipairs(state.enemies) do
         if enemy.hp > 0 then
             local archer = level.enemies[i].kind == "archer"
+            local foe = M.foe(level.enemies[i])
             enemy.hit = math.max(0, enemy.hit - dt)
             enemy.slow = math.max(0, enemy.slow - dt)
             enemy.wait = math.max(0, enemy.wait - dt)
@@ -323,22 +328,24 @@ local function advance_enemies(state, level, dt)
                 if enemy.attack == 0 and archer then
                     local ux, uy = unit(enemy.tx - enemy.x, enemy.ty - enemy.y)
                     state.darts[#state.darts + 1] = { x = enemy.x, y = enemy.y, dx = ux, dy = uy, life = 1.6 }
-                    enemy.wait = 1.3
+                    enemy.wait = foe.rest
                 elseif enemy.attack == 0 then
-                    if reach < 43 and visible(state, level, enemy.x, enemy.y, player.x, player.y) then hurt_player(state, 14) end
-                    enemy.wait = 0.72
+                    if reach < foe.area and visible(state, level, enemy.x, enemy.y, player.x, player.y) then
+                        hurt_player(state, foe.damage)
+                    end
+                    enemy.wait = foe.rest
                 end
             elseif archer then
-                if reach < 340 and enemy.wait == 0 and visible(state, level, enemy.x, enemy.y, player.x, player.y) then
-                    enemy.attack, enemy.tx, enemy.ty = 0.75, player.x, player.y
+                if reach < foe.reach and enemy.wait == 0 and visible(state, level, enemy.x, enemy.y, player.x, player.y) then
+                    enemy.attack, enemy.tx, enemy.ty = foe.windup, player.x, player.y
                     if math.abs(dx) > 0.05 then enemy.facing = dx > 0 and 1 or -1 end
                 end
-            elseif reach < 33 and enemy.wait == 0 and visible(state, level, enemy.x, enemy.y, player.x, player.y) then
-                enemy.attack = 0.38
-            elseif reach > 27 and reach < 180 and enemy.wait == 0
+            elseif reach < foe.reach and enemy.wait == 0 and visible(state, level, enemy.x, enemy.y, player.x, player.y) then
+                enemy.attack = foe.windup
+            elseif reach > 27 and reach < foe.sight and enemy.wait == 0
                 and visible(state, level, enemy.x, enemy.y, player.x, player.y) then
                 local ux, uy = unit(dx, dy)
-                local speed = enemy.slow > 0 and 34 or 73
+                local speed = enemy.slow > 0 and foe.slowed or foe.speed
                 move(state, level, enemy, ux * speed * dt, uy * speed * dt, 12, false)
                 if math.abs(ux) > 0.05 then enemy.facing = ux > 0 and 1 or -1 end
             end

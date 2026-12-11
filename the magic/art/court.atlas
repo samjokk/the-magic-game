@@ -10,5 +10,8 @@ images {
 images {
   image: "/art/greenhouse.png"
 }
+images {
+  image: "/art/tower.png"
+}
 extrude_borders: 2
 inner_padding: 2

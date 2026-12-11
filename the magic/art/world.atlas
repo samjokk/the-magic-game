@@ -38,6 +38,9 @@ images {
   image: "/art/greenhouse_flowers.png"
 }
 images {
+  image: "/art/guard.png"
+}
+images {
   image: "/art/hero.png"
 }
 images {

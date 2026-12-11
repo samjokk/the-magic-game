@@ -15,6 +15,12 @@ local C = {
     hedge = color(0x86bb83),
 }
 
+local FOE_ART = {
+    mob = { image = "mob", size = 40, bar = 31, tell = 84 },
+    archer = { image = "archer", size = 40, bar = 31 },
+    guard = { image = "guard", size = 58, bar = 44, tell = 144 },
+}
+
 local function v(x, y)
     return vmath.vector3(x, y, 0)
 end
@@ -404,13 +410,13 @@ make_level = function(self)
     self.reward = sprite(g, "world", reward.icon, level.reward.x, level.reward.y, 35, 35, "actors")
     self.mobs = {}
     for i, spawn in ipairs(level.enemies) do
-        local archer = spawn.kind == "archer"
+        local look, foe = FOE_ART[spawn.kind or "mob"], run.foe(spawn)
         self.mobs[i] = {
-            archer = archer,
-            max_hp = run.max_hp(spawn),
-            body = sprite(g, "world", archer and "archer" or "mob", 0, 0, 40, 40, "actors"),
-            tell = archer and node(g, 0, 0, 340, 3, C.rose, "props")
-                or sprite(g, "world", "circle", 0, 0, 84, 84, "props", C.rose),
+            archer = spawn.kind == "archer",
+            look = look, max_hp = foe.hp, windup = foe.windup,
+            body = sprite(g, "world", look.image, 0, 0, look.size, look.size, "actors"),
+            tell = spawn.kind == "archer" and node(g, 0, 0, 340, 3, C.rose, "props")
+                or sprite(g, "world", "circle", 0, 0, look.tell, look.tell, "props", C.rose),
             bar = node(g, 0, 0, 26, 3, C.rose, "effects"),
         }
     end
@@ -545,9 +551,9 @@ local function draw_scene(self)
                 gui.set_color(mob.tell, color(0xff967f, 1 - enemy.attack))
             else
                 set(mob.tell, enemy.x, enemy.y)
-                gui.set_color(mob.tell, color(0xff967f, 1 - enemy.attack * 1.55))
+                gui.set_color(mob.tell, color(0xff967f, 1 - enemy.attack / mob.windup * 0.59))
             end
-            set(mob.bar, enemy.x, enemy.y + 31)
+            set(mob.bar, enemy.x, enemy.y + mob.look.bar)
             gui.set_size(mob.bar, v(26 * enemy.hp / mob.max_hp, 3))
         end
     end

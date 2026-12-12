@@ -267,6 +267,10 @@ local function make_hud(self)
     for i = 1, 28 do
         self.effects[i] = sprite(g, "world", "aura", 0, 0, 52, 52, "effects")
     end
+    self.parts = {}
+    for i = 1, 48 do
+        self.parts[i] = sprite(g, "world", "spark", 0, 0, 10, 10, "effects")
+    end
 
     node(g, 480, 606, 960, 68, C.ink, "hud")
     node(g, 480, 572, 960, 1, C.border, "hud")
@@ -401,6 +405,12 @@ make_level = function(self)
         self.plates[i] = sprite(g, "world", "plate", rect.x + rect.w / 2, rect.y + rect.h / 2, rect.w, rect.h, "props")
     end
     self.gate = sprite(g, "world", "gate_closed", level.exit.x, level.exit.y + 14, 70, 74, "props")
+    self.gate_glow = sprite(g, "world", "aura", level.exit.x, level.exit.y + 14, 110, 110, "effects", C.teal)
+    self.gate_sparks = {}
+    for i = 1, 8 do
+        self.gate_sparks[i] = sprite(g, "world", "spark", 0, 0, 10, 10, "effects")
+    end
+    self.gate_opened, self.gate_opened_at = nil, nil
     self.exit_label = level.gate_label and label(g, "ВРАТА", level.exit.x, level.exit.y - 31, 11, C.gold, { layer = "props" })
     for _, hint in ipairs(level.hints) do
         label(g, hint.text, hint.x, hint.y, 10, C.gold, { layer = "props" })
@@ -408,6 +418,10 @@ make_level = function(self)
     local reward = run.spells[level.reward.id] or run.artifacts[level.reward.id]
     self.reward_glow = sprite(g, "world", "aura", level.reward.x, level.reward.y, 89, 89, "props", C.gold)
     self.reward = sprite(g, "world", reward.icon, level.reward.x, level.reward.y, 35, 35, "actors")
+    self.sparks = {}
+    for i = 1, 6 do
+        self.sparks[i] = sprite(g, "world", "spark", 0, 0, 12, 12, "effects")
+    end
     self.mobs = {}
     for i, spawn in ipairs(level.enemies) do
         local look, foe = FOE_ART[spawn.kind or "mob"], run.foe(spawn)
@@ -463,6 +477,125 @@ local function draw_effect(n, fx)
     set(n, x, y)
 end
 
+local function draw_spells(self, s)
+    local used = 0
+    local function part(id, x, y, size, rgb, alpha, angle)
+        used = used + 1
+        local n = self.parts[used]
+        if not n then return end
+        gui.set_enabled(n, true)
+        art(n, id)
+        set(n, x, y)
+        gui.set_size(n, v(size, size))
+        gui.set_rotation(n, vmath.vector3(0, 0, angle or 0))
+        gui.set_color(n, color(rgb, alpha))
+    end
+    for _, shot in ipairs(s.shots) do
+        for k = 1, 4 do
+            local jitter = shot.id == "chain" and (math.random() - 0.5) * 12 or 0
+            part("spark", shot.x - shot.dx * k * 8 - shot.dy * jitter, shot.y - shot.dy * k * 8 + shot.dx * jitter,
+                12 - k * 2, fx_colors[shot.id] or fx_colors.cast, 0.9 - k * 0.18)
+        end
+    end
+    for _, fx in ipairs(s.effects) do
+        local t = 1 - fx.life / fx.duration
+        if fx.id == "ice" then
+            local base = math.atan2(fx.ty - fx.y, fx.tx - fx.x)
+            for k = -3, 3 do
+                local angle, reach = base + k * 0.28, 20 + 95 * t
+                part("ice", fx.x + math.cos(angle) * reach, fx.y + math.sin(angle) * reach,
+                    26 - 8 * t, fx_colors.ice, 1 - t, math.deg(angle) - 18)
+            end
+        elseif fx.id == "ring" then
+            for k = 1, 12 do
+                local angle, reach = k * math.pi / 6 + t * 1.2, 30 + 48 * t
+                part("spark", fx.x + math.cos(angle) * reach, fx.y + math.sin(angle) * reach,
+                    17 - 6 * t + math.random() * 5, k % 2 == 0 and 0xff6a4d or fx_colors.ring, 1 - t)
+            end
+        elseif fx.id == "chain" then
+            local dx, dy = fx.tx - fx.x, fx.ty - fx.y
+            local length = math.sqrt(dx * dx + dy * dy)
+            if length > 0 then
+                for k = 1, 5 do
+                    local along, side = k / 6, (math.random() - 0.5) * 16
+                    part("spark", fx.x + dx * along - dy / length * side, fx.y + dy * along + dx / length * side,
+                        9, fx_colors.chain, 1 - t)
+                end
+            end
+        end
+    end
+    for i = used + 1, #self.parts do gui.set_enabled(self.parts[i], false) end
+end
+
+local function draw_reward(self, s, p, level)
+    local reward, pickup = level.reward, nil
+    for _, fx in ipairs(s.effects) do
+        if fx.id == "pickup" then pickup = 1 - fx.life / fx.duration end
+    end
+    local show = pickup ~= nil or not s.reward_found and (not self.irrigation or run.irrigation_open(s))
+    gui.set_enabled(self.reward, show)
+    gui.set_enabled(self.reward_glow, show)
+    for _, n in ipairs(self.sparks) do gui.set_enabled(n, show) end
+    if not show then return end
+    local tint = fx_colors[reward.id] or fx_colors.pickup
+    local x, y, size, glow, fade = reward.x, reward.y + 3 * math.sin(s.time * 4), 35, 89, 1
+    if pickup then
+        local rise = math.sin(pickup * math.pi)
+        x = reward.x + (p.x - reward.x) * pickup * pickup
+        y = reward.y + (p.y + 11 - reward.y) * pickup * pickup + 34 * rise
+        size, glow, fade = 35 * (1 + 0.7 * rise) * (1 - pickup ^ 3), 89 + 110 * pickup, 1 - pickup
+    else
+        glow = 89 * (1 + 0.08 * math.sin(s.time * 3))
+    end
+    set(self.reward, x, y)
+    gui.set_size(self.reward, v(size, size))
+    set(self.reward_glow, x, y)
+    gui.set_size(self.reward_glow, v(glow, glow))
+    gui.set_color(self.reward_glow, color(tint, (0.75 + 0.25 * math.sin(s.time * 3)) * fade))
+    for i, n in ipairs(self.sparks) do
+        local angle = i * math.pi / 3 + (pickup and pickup * 1.6 or s.time * 1.6)
+        local radius = pickup and 22 + 80 * pickup or 28 + 3 * math.sin(s.time * 2 + i)
+        local twinkle = math.sin(s.time * 5 + i * 1.7)
+        set(n, x + math.cos(angle) * radius, y + math.sin(angle) * radius * (pickup and 1 or 0.55))
+        gui.set_size(n, v(10 + 3 * twinkle, 10 + 3 * twinkle))
+        gui.set_color(n, color(tint, (0.6 + 0.4 * twinkle) * fade))
+    end
+end
+
+local function draw_gate(self, s, level, cleared)
+    if cleared and self.gate_opened == false then self.gate_opened_at = s.time end
+    self.gate_opened = cleared
+    local x, y = level.exit.x, level.exit.y + 14
+    local t = self.gate_opened_at and s.time - self.gate_opened_at or 99
+    local shake = t < 0.4 and math.sin(t * 70) * 3 * (1 - t / 0.4) or 0
+    art(self.gate, cleared and "gate_open" or "gate_closed")
+    set(self.gate, x + shake, y)
+    gui.set_enabled(self.gate_glow, cleared)
+    if t < 0.6 then
+        gui.set_size(self.gate_glow, v(60 + 260 * t, 60 + 260 * t))
+        gui.set_color(self.gate_glow, color(0xd9fff1, 1 - t / 0.6))
+    else
+        local pulse = 110 + 10 * math.sin(s.time * 2.5)
+        gui.set_size(self.gate_glow, v(pulse, pulse))
+        gui.set_color(self.gate_glow, color(0x9ed3bc, 0.22 + 0.08 * math.sin(s.time * 2.5)))
+    end
+    for i, n in ipairs(self.gate_sparks) do
+        gui.set_enabled(n, cleared)
+        local tint = i % 2 == 0 and 0xffd192 or 0x9ed3bc
+        if t < 0.7 then
+            local angle, reach = i * math.pi / 4 + t, 10 + 70 * t / 0.7
+            set(n, x + math.cos(angle) * reach, y + math.sin(angle) * reach)
+            gui.set_size(n, v(14 - 6 * t, 14 - 6 * t))
+            gui.set_color(n, color(tint, 1 - t / 0.7))
+        else
+            local rise = (s.time * 0.45 + i / 8) % 1
+            set(n, x + math.sin(s.time * 1.3 + i * 2.1) * 18, y - 30 + rise * 70)
+            gui.set_size(n, v(9, 9))
+            gui.set_color(n, color(tint, math.sin(rise * math.pi) * 0.8))
+        end
+    end
+end
+
 local function draw_irrigation(scene, state, puzzle)
     local irrigation = state.irrigation
     local open = run.irrigation_open(state)
@@ -509,7 +642,7 @@ end
 local function draw_scene(self)
     local s, p, level = self.state, self.state.player, run.level(self.state)
     local cleared = self.remaining == 0
-    art(self.gate, cleared and "gate_open" or "gate_closed")
+    draw_gate(self, s, level, cleared)
     if self.exit_label then
         text(self.exit_label, cleared and "ВЫХОД" or "ВРАТА")
         gui.set_color(self.exit_label, cleared and C.teal or C.gold)
@@ -527,10 +660,7 @@ local function draw_scene(self)
         gui.set_color(n, run.plate_down(s, i) and C.rose or C.white)
     end
     if self.irrigation then draw_irrigation(self.irrigation, s, level.irrigation) end
-    local show_reward = not s.reward_found and (not self.irrigation or run.irrigation_open(s))
-    gui.set_enabled(self.reward, show_reward)
-    gui.set_enabled(self.reward_glow, show_reward)
-    set(self.reward, level.reward.x, level.reward.y + 3 * math.sin(s.time * 4))
+    draw_reward(self, s, p, level)
     set(self.hero, p.x, p.y + 11)
     gui.set_scale(self.hero, vmath.vector3(p.facing, 1, 1))
     gui.set_color(self.hero, p.hurt > 0 and math.floor(p.hurt * 22) % 2 == 1 and C.rose or C.white)
@@ -579,6 +709,7 @@ local function draw_scene(self)
         gui.set_enabled(n, fx ~= nil)
         if fx then draw_effect(n, fx) end
     end
+    draw_spells(self, s)
     gui.set_size(self.hp_bar, v(166 * p.hp / 100, 8))
     text(self.hp_text, string.format("%d / 100", math.ceil(p.hp)))
     text(self.objective, cleared and "Врата открыты" or (level.foes .. "  ·  " .. self.remaining))

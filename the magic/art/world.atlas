@@ -59,6 +59,9 @@ images {
   image: "/art/ring.png"
 }
 images {
+  image: "/art/spark.png"
+}
+images {
   image: "/art/spikes_active.png"
 }
 images {

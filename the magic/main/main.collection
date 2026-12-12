@@ -1,4 +1,8 @@
 name: "main"
+instances {
+  id: "audio"
+  prototype: "/main/audio.go"
+}
 embedded_instances {
   id: "game"
   data: "components {\n"

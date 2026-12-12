@@ -19,6 +19,7 @@ local FOE_ART = {
     mob = { image = "mob", size = 40, bar = 31, tell = 84 },
     archer = { image = "archer", size = 40, bar = 31 },
     guard = { image = "guard", size = 58, bar = 44, tell = 144 },
+    crystal = { image = "crystal", size = 40, bar = 30, tell = 40 },
 }
 
 local function v(x, y)
@@ -94,6 +95,66 @@ local function frame(self, title, detail, w, h)
     label(g, detail, 480, 320 + h / 2 - 76, 15, C.muted)
 end
 
+local FX_SOUNDS = { ice = "ice", ring = "ring", chain = "zap", hit = "hit", vanish = "vanish", pickup = "pickup", dash = "dash",
+    shield = "shield", shatter = "shatter" }
+
+local function sfx(name)
+    msg.post("/audio#" .. name, "play_sound")
+end
+
+local function music(self, name)
+    if self.music == name then return end
+    if self.music then msg.post("/audio#" .. self.music, "stop_sound") end
+    self.music = name
+    msg.post("/audio#" .. name, "play_sound")
+end
+
+local function listen(self, s, quiet)
+    local level, p = run.level(s), s.player
+    local function fresh(item)
+        if self.heard[item] then return false end
+        self.heard[item] = true
+        return not quiet
+    end
+    local function play(name, happened)
+        if happened and not quiet then sfx(name) end
+    end
+    for _, fx in ipairs(s.effects) do
+        if fresh(fx) and FX_SOUNDS[fx.id] then sfx(FX_SOUNDS[fx.id]) end
+    end
+    for _, shot in ipairs(s.shots) do
+        if fresh(shot) then sfx(shot.id) end
+    end
+    for _, dart in ipairs(s.darts) do
+        if fresh(dart) then sfx("arrow") end
+    end
+    play("hurt", p.hp < self.heard.hp)
+    self.heard.hp = p.hp
+    for i, enemy in ipairs(s.enemies) do
+        local kind = level.enemies[i].kind
+        play(kind == "guard" and "slam" or "bite", kind ~= "archer" and enemy.hp > 0
+            and (self.heard.attacks[i] or 0) > 0 and enemy.attack == 0)
+        self.heard.attacks[i] = enemy.attack
+    end
+    for i in ipairs(level.plates) do
+        local down = run.plate_down(s, i)
+        play("plate", down and not self.heard.plates[i])
+        self.heard.plates[i] = down
+    end
+    for i in ipairs(level.slabs or {}) do
+        local broken = run.slab(s, i) ~= "solid"
+        play("crumble", broken and not self.heard.slabs[i])
+        self.heard.slabs[i] = broken
+    end
+    if s.irrigation then
+        local count, previous = s.irrigation.count, self.heard.irrigation or 0
+        play("water", count > previous)
+        play("plate", count == 0 and previous > 0)
+        play("bloom", s.irrigation.bloom_at ~= nil and not self.heard.bloom)
+        self.heard.irrigation, self.heard.bloom = count, s.irrigation.bloom_at ~= nil
+    end
+end
+
 local function persist(self)
     self.save_clock = 0
     self.saved_ok = storage.write(self.store, self.state)
@@ -105,9 +166,24 @@ local function persist(self)
 end
 
 local screen, make_level
+
+local function apply_volume(self)
+    sound.set_group_gain("music", self.volume.music)
+    sound.set_group_gain("sfx", self.volume.sfx)
+end
+
+local function change_volume(self, group, delta)
+    self.volume[group] = math.floor(math.max(0, math.min(1, self.volume[group] + delta)) * 10 + 0.5) / 10
+    apply_volume(self)
+    storage.save_settings(self.volume)
+    screen(self, "pause")
+end
 local function enter(self, state)
     self.state = state
     make_level(self)
+    music(self, "music_" .. run.level(state).backdrop)
+    self.heard = setmetatable({ hp = state.player.hp, attacks = {}, plates = {}, slabs = {} }, { __mode = "k" })
+    listen(self, state, true)
     self.remaining = run.remaining(state)
     self.save_clock, self.step_remainder = 0, 0
     self.saved_ok = self.store.saved ~= nil
@@ -180,6 +256,9 @@ screen = function(self, name)
     show(self.world, name ~= "title" and name ~= "new_confirm")
     show(self.scene, name ~= "title" and name ~= "new_confirm")
     local g = self.modal
+    if name == "title" then music(self, "music_title") end
+    if name == "dead" then sfx("defeat") end
+    if name == "upgrade" then sfx("victory") end
 
     if name == "title" or name == "new_confirm" then
         sprite(g, "cover", "cover", 480, 320, 960, 640)
@@ -205,9 +284,16 @@ screen = function(self, name)
         label(g, "WASD  Движение    ·    ЛКМ / ПКМ  Магия", 76, 105, 13, C.muted, { left = true })
         label(g, "Пробел  Рывок    ·    I  Инвентарь", 76, 79, 13, C.muted, { left = true })
     elseif name == "pause" then
-        frame(self, "Пауза", run.level(self.state).name, 430, 300)
-        button(self, "Продолжить", 480, 337, 244, 43, function() screen(self, "play") end, "primary")
-        button(self, "Сохранить и выйти", 480, 280, 244, 43, function() go_to_title(self) end)
+        frame(self, "Пауза", run.level(self.state).name, 430, 370)
+        for i, row in ipairs({ { "music", "Музыка" }, { "sfx", "Эффекты" } }) do
+            local group, y = row[1], 415 - i * 50
+            label(g, row[2], 358, y, 16, C.paper, { left = true })
+            button(self, "−", 482, y, 40, 34, function() change_volume(self, group, -0.1) end)
+            label(g, math.floor(self.volume[group] * 100 + 0.5) .. "%", 532, y, 16, C.gold)
+            button(self, "+", 582, y, 40, 34, function() change_volume(self, group, 0.1) end)
+        end
+        button(self, "Продолжить", 480, 255, 244, 43, function() screen(self, "play") end, "primary")
+        button(self, "Сохранить и выйти", 480, 198, 244, 43, function() go_to_title(self) end)
     elseif name == "save_error" then
         frame(self, "Ошибка сохранения", "Проверь доступ к хранилищу или продолжи игру", 550, 240)
         button(self, "Повторить", 370, 276, 172, 44, function() go_to_title(self) end, "primary")
@@ -404,6 +490,11 @@ make_level = function(self)
     for i, rect in ipairs(level.plates) do
         self.plates[i] = sprite(g, "world", "plate", rect.x + rect.w / 2, rect.y + rect.h / 2, rect.w, rect.h, "props")
     end
+    self.slabs = {}
+    for i, rect in ipairs(level.slabs or {}) do
+        self.slabs[i] = sprite(g, "world", rect.fake and "slab_cracked" or "slab",
+            rect.x + rect.w / 2, rect.y + rect.h / 2, rect.w, rect.h, "props")
+    end
     self.gate = sprite(g, "world", "gate_closed", level.exit.x, level.exit.y + 14, 70, 74, "props")
     self.gate_glow = sprite(g, "world", "aura", level.exit.x, level.exit.y + 14, 110, 110, "effects", C.teal)
     self.gate_sparks = {}
@@ -433,6 +524,12 @@ make_level = function(self)
                 or sprite(g, "world", "circle", 0, 0, look.tell, look.tell, "props", C.rose),
             bar = node(g, 0, 0, 26, 3, C.rose, "effects"),
         }
+        if spawn.kind == "guard" then
+            self.guard = i
+            self.mobs[i].shield = sprite(g, "world", "circle", 0, 0, 84, 84, "effects", color(0x9fc4ff))
+        elseif spawn.kind == "crystal" then
+            self.mobs[i].beam = node(g, 0, 0, 1, 2, color(0x9fc4ff), "props")
+        end
     end
     label(g, level.name, 480, 615, 25, C.paper, { heading = true, layer = "hud" })
     label(g, string.format("УРОВЕНЬ %02d", level.number), 480, 589, 10, C.gold, { layer = "hud" })
@@ -445,6 +542,7 @@ end
 local fx_colors = {
     ice = 0xa1ebf5, ring = 0xffa574, hit = 0xff9288, vanish = 0xe885a8,
     pickup = 0xffd192, cast = 0xc898fb, dash = 0xc898fb, chain = 0xffda89,
+    shield = 0x9fc4ff, shatter = 0xb9d4ff, ward = 0xffc46a,
 }
 
 local function draw_effect(n, fx)
@@ -453,7 +551,10 @@ local function draw_effect(n, fx)
     local size = 25 + (1 - fraction) * 43
     local w, h, angle = size, size, 0
     local id = "aura"
-    if fx.id == "ring" or fx.id == "dash" or fx.id == "pickup" then
+    if fx.id == "ward" then
+        w = 420 * (1 - fraction * 0.3)
+        h = w
+    elseif fx.id == "ring" or fx.id == "dash" or fx.id == "pickup" then
         id = "circle"
         w = (fx.id == "ring" and 150 or 82) * (1.05 - fraction * 0.40)
         h = w
@@ -472,7 +573,7 @@ local function draw_effect(n, fx)
     end
     art(n, id)
     gui.set_size(n, v(w, h))
-    gui.set_rotation(n, vmath.vector3(0, 0, angle))
+    gui.set_euler(n, vmath.vector3(0, 0, angle))
     gui.set_color(n, color(fx_colors[fx.id], fraction * 0.94))
     set(n, x, y)
 end
@@ -487,7 +588,7 @@ local function draw_spells(self, s)
         art(n, id)
         set(n, x, y)
         gui.set_size(n, v(size, size))
-        gui.set_rotation(n, vmath.vector3(0, 0, angle or 0))
+        gui.set_euler(n, vmath.vector3(0, 0, angle or 0))
         gui.set_color(n, color(rgb, alpha))
     end
     for _, shot in ipairs(s.shots) do
@@ -532,11 +633,11 @@ local function draw_reward(self, s, p, level)
     for _, fx in ipairs(s.effects) do
         if fx.id == "pickup" then pickup = 1 - fx.life / fx.duration end
     end
-    local show = pickup ~= nil or not s.reward_found and (not self.irrigation or run.irrigation_open(s))
-    gui.set_enabled(self.reward, show)
-    gui.set_enabled(self.reward_glow, show)
-    for _, n in ipairs(self.sparks) do gui.set_enabled(n, show) end
-    if not show then return end
+    local visible = pickup ~= nil or not s.reward_found and (not self.irrigation or run.irrigation_open(s))
+    gui.set_enabled(self.reward, visible)
+    gui.set_enabled(self.reward_glow, visible)
+    for _, n in ipairs(self.sparks) do gui.set_enabled(n, visible) end
+    if not visible then return end
     local tint = fx_colors[reward.id] or fx_colors.pickup
     local x, y, size, glow, fade = reward.x, reward.y + 3 * math.sin(s.time * 4), 35, 89, 1
     if pickup then
@@ -563,7 +664,10 @@ local function draw_reward(self, s, p, level)
 end
 
 local function draw_gate(self, s, level, cleared)
-    if cleared and self.gate_opened == false then self.gate_opened_at = s.time end
+    if cleared and self.gate_opened == false then
+        self.gate_opened_at = s.time
+        sfx("gate")
+    end
     self.gate_opened = cleared
     local x, y = level.exit.x, level.exit.y + 14
     local t = self.gate_opened_at and s.time - self.gate_opened_at or 99
@@ -659,6 +763,16 @@ local function draw_scene(self)
     for i, n in ipairs(self.plates) do
         gui.set_color(n, run.plate_down(s, i) and C.rose or C.white)
     end
+    for i, n in ipairs(self.slabs) do
+        local rect, phase = level.slabs[i], run.slab(s, i)
+        local fall = s.time - s.slabs[i] - (rect.fake and 0 or 1)
+        local size = phase == "gone" and math.max(0, 1 - fall / 0.3) or 1
+        local shake = phase == "crumbling" and math.sin(s.time * 70 + i) * 1.5 or 0
+        gui.set_enabled(n, size > 0)
+        set(n, rect.x + rect.w / 2 + shake, rect.y + rect.h / 2 - (1 - size) * 12)
+        gui.set_scale(n, vmath.vector3(size, size, 1))
+        gui.set_color(n, phase == "solid" and C.white or color(0xc9a8b8, size))
+    end
     if self.irrigation then draw_irrigation(self.irrigation, s, level.irrigation) end
     draw_reward(self, s, p, level)
     set(self.hero, p.x, p.y + 11)
@@ -677,14 +791,35 @@ local function draw_scene(self)
             if mob.archer then
                 local angle = math.atan2(enemy.ty - enemy.y, enemy.tx - enemy.x)
                 set(mob.tell, enemy.x + math.cos(angle) * 170, enemy.y + math.sin(angle) * 170)
-                gui.set_rotation(mob.tell, vmath.vector3(0, 0, math.deg(angle)))
+                gui.set_euler(mob.tell, vmath.vector3(0, 0, math.deg(angle)))
                 gui.set_color(mob.tell, color(0xff967f, 1 - enemy.attack))
-            else
+            elseif mob.shield and run.shielded(s, enemy) then
+                local size = 256 * (0.55 + 0.45 * (1 - enemy.attack / run.foes.guard.ward.windup))
                 set(mob.tell, enemy.x, enemy.y)
+                gui.set_size(mob.tell, v(size, size))
+                gui.set_color(mob.tell, color(0xffc46a, 0.35 + 0.6 * size / 256))
+            elseif mob.windup then
+                set(mob.tell, enemy.x, enemy.y)
+                gui.set_size(mob.tell, v(mob.look.tell, mob.look.tell))
                 gui.set_color(mob.tell, color(0xff967f, 1 - enemy.attack / mob.windup * 0.59))
             end
             set(mob.bar, enemy.x, enemy.y + mob.look.bar)
             gui.set_size(mob.bar, v(26 * enemy.hp / mob.max_hp, 3))
+        end
+        local glow = 0.45 + math.sin(s.time * 5 + i) * 0.2
+        if mob.shield then
+            gui.set_enabled(mob.shield, alive and run.shielded(s, enemy))
+            set(mob.shield, enemy.x, enemy.y + 10)
+            gui.set_color(mob.shield, color(0x9fc4ff, glow))
+        end
+        if mob.beam then
+            local guard = s.enemies[self.guard]
+            gui.set_enabled(mob.beam, alive and guard.hp > 0)
+            local dx, dy = guard.x - enemy.x, guard.y - enemy.y
+            set(mob.beam, enemy.x + dx / 2, enemy.y + dy / 2 + 10)
+            gui.set_size(mob.beam, v(math.sqrt(dx * dx + dy * dy), 2))
+            gui.set_euler(mob.beam, vmath.vector3(0, 0, math.deg(math.atan2(dy, dx))))
+            gui.set_color(mob.beam, color(0x9fc4ff, glow * 0.6))
         end
     end
     for i, n in ipairs(self.shots) do
@@ -693,7 +828,7 @@ local function draw_scene(self)
         if shot then
             art(n, shot.id)
             set(n, shot.x, shot.y)
-            gui.set_rotation(n, vmath.vector3(0, 0, math.deg(math.atan2(shot.dy, shot.dx)) - 35))
+            gui.set_euler(n, vmath.vector3(0, 0, math.deg(math.atan2(shot.dy, shot.dx)) - 35))
         end
     end
     for i, n in ipairs(self.darts) do
@@ -701,7 +836,7 @@ local function draw_scene(self)
         gui.set_enabled(n, dart ~= nil)
         if dart then
             set(n, dart.x, dart.y)
-            gui.set_rotation(n, vmath.vector3(0, 0, math.deg(math.atan2(dart.dy, dart.dx))))
+            gui.set_euler(n, vmath.vector3(0, 0, math.deg(math.atan2(dart.dy, dart.dx))))
         end
     end
     for i, n in ipairs(self.effects) do
@@ -743,6 +878,8 @@ end
 function init(self)
     self.world, self.scene, self.modal, self.keys = {}, {}, {}, {}
     self.store = storage.open()
+    self.volume = storage.load_settings()
+    apply_volume(self)
     self.aim_x, self.aim_y = 480, 320
     make_hud(self)
     screen(self, "title")
@@ -763,6 +900,7 @@ function update(self, dt)
             local dx, dy = movement(self.keys)
             if run.step(s, step, dx, dy) then changed = true end
         end
+        listen(self, s)
         local remaining = run.remaining(s)
         self.save_clock = self.save_clock + dt
         if changed or remaining ~= self.remaining or self.save_clock >= 3 then persist(self) end
@@ -781,6 +919,7 @@ function on_input(self, action_id, action)
             local pointed = gui.pick_node(item.node, self.aim_x, self.aim_y)
             gui.set_color(item.node, pointed and item.hover or item.normal)
             if pointed and id == "primary" and action.pressed then
+                sfx("click")
                 item.action()
                 return true
             end

@@ -20,6 +20,9 @@ images {
   image: "/art/chain.png"
 }
 images {
+  image: "/art/crystal.png"
+}
+images {
   image: "/art/circle.png"
 }
 images {
@@ -57,6 +60,12 @@ images {
 }
 images {
   image: "/art/ring.png"
+}
+images {
+  image: "/art/slab.png"
+}
+images {
+  image: "/art/slab_cracked.png"
 }
 images {
   image: "/art/spark.png"

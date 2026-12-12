@@ -1,0 +1,4 @@
+sound: "/audio/music_courtyard.ogg"
+looping: 1
+group: "music"
+gain: 0.45

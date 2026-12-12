@@ -18,7 +18,9 @@ M.artifact_order = { "amulet", "conductor" }
 M.foes = {
     mob = { hp = 40, reach = 33, area = 43, windup = 0.38, rest = 0.72, sight = 180, speed = 73, slowed = 34, damage = 14 },
     archer = { hp = 48, reach = 340, windup = 0.75, rest = 1.3 },
-    guard = { hp = 160, reach = 50, area = 72, windup = 0.9, rest = 1.4, sight = 220, speed = 50, slowed = 24, damage = 22 },
+    guard = { hp = 160, reach = 50, area = 72, windup = 0.9, rest = 1.4, sight = 220, speed = 50, slowed = 24, damage = 22,
+        ward = { reach = 120, area = 128, windup = 1.1, rest = 1.6, sight = 0, damage = 18, burst = true } },
+    crystal = { hp = 30 },
 }
 
 function M.foe(spawn)
@@ -69,6 +71,24 @@ function M.irrigation_open(state)
     return irrigation and irrigation.bloom_at and state.time - irrigation.bloom_at >= IRRIGATION_GATE_DELAY
 end
 
+local function slabs(level)
+    return level.slabs or {}
+end
+
+function M.slab(state, index)
+    local since = state.time - state.slabs[index]
+    if slabs(M.level(state))[index].fake then return since < 3 and "gone" or "solid" end
+    if since < 1 then return "crumbling" end
+    return since < 4 and "gone" or "solid"
+end
+
+local function on_slab(state, level, x, y)
+    for i, slab in ipairs(slabs(level)) do
+        if M.slab(state, i) ~= "gone" and touches(slab, x, y, 0) then return true end
+    end
+    return false
+end
+
 local function wall_hit(state, level, x, y, radius)
     return hits(level.walls, x, y, radius)
         or (level.irrigation and not M.irrigation_open(state) and touches(level.irrigation.gate, x, y, radius))
@@ -78,7 +98,7 @@ local function allowed(state, level, x, y, radius, dashing)
     return x >= level.left + radius and x <= level.right - radius
         and y >= level.bottom + radius and y <= level.top - radius
         and not wall_hit(state, level, x, y, radius)
-        and (dashing or not hits(level.gaps, x, y, radius))
+        and (dashing or not hits(level.gaps, x, y, radius) or on_slab(state, level, x, y))
 end
 
 local function move(state, level, actor, dx, dy, radius, dashing)
@@ -98,7 +118,7 @@ local function fresh_attempt(progress)
             safe_x = level.spawn.x, safe_y = level.spawn.y, hurt = 0, dash = 0, dash_cd = 0,
             dash_x = 0, dash_y = 0,
         },
-        enemies = {}, shots = {}, darts = {}, plates = {}, effects = {}, cooldowns = {}, cast_delay = 0,
+        enemies = {}, shots = {}, darts = {}, plates = {}, slabs = {}, effects = {}, cooldowns = {}, cast_delay = 0,
         progress = copy(progress), checkpoint = copy(progress),
         reward_found = progress.artifacts[level.reward.id] or progress.ranks[level.reward.id] ~= nil,
         notice = "", notice_time = 0,
@@ -108,6 +128,7 @@ local function fresh_attempt(progress)
             attack = 0, wait = 0, hit = 0, slow = 0, tx = spawn.x, ty = spawn.y }
     end
     for i = 1, #level.plates do state.plates[i] = -10 end
+    for i = 1, #slabs(level) do state.slabs[i] = -10 end
     if level.irrigation then state.irrigation = { count = 0 } end
     return state
 end
@@ -164,10 +185,24 @@ function M.equip_artifact(state, id)
     return true
 end
 
+local function kind(state, enemy)
+    for i, other in ipairs(state.enemies) do
+        if other == enemy then return M.level(state).enemies[i].kind end
+    end
+end
+
+function M.shielded(state, enemy)
+    if kind(state, enemy) ~= "guard" then return false end
+    for i, other in ipairs(state.enemies) do
+        if M.level(state).enemies[i].kind == "crystal" and other.hp > 0 then return true end
+    end
+    return false
+end
+
 function M.remaining(state)
     local result = 0
-    for _, enemy in ipairs(state.enemies) do
-        if enemy.hp > 0 then result = result + 1 end
+    for i, enemy in ipairs(state.enemies) do
+        if enemy.hp > 0 and M.level(state).enemies[i].kind ~= "crystal" then result = result + 1 end
     end
     return result
 end
@@ -186,7 +221,8 @@ end
 
 function M.trap_phase(state, trap)
     local since = trap.plate and state.time - state.plates[trap.plate]
-    local cycle = since and (since < 1.55 and 1.65 + since or 0) or (state.time + trap.phase) % 3.2
+    local period = trap.period or 3.2
+    local cycle = since and (since < 1.55 and 1.65 + since or 0) or 3.2 - period + (state.time + trap.phase) % period
     if cycle >= 2.35 then return "active" end
     if cycle >= 1.65 then return "warning" end
     return "idle"
@@ -207,15 +243,32 @@ local function hurt_player(state, damage)
     if player.hp <= 0 then state.status = "dead" end
 end
 
+local function notify(state, text)
+    state.notice, state.notice_time = text, 2.6
+end
+
 local function hurt_enemy(state, enemy, damage)
+    if M.shielded(state, enemy) then
+        effect(state, "shield", enemy.x, enemy.y + 9, 0.32)
+        if state.notice_time == 0 then notify(state, M.level(state).shielded) end
+        return false
+    end
     enemy.hp = math.max(0, enemy.hp - damage)
     enemy.hit = 0.16
-    effect(state, enemy.hp == 0 and "vanish" or "hit", enemy.x, enemy.y + 9, 0.32)
+    local crystal = kind(state, enemy) == "crystal"
+    effect(state, enemy.hp > 0 and "hit" or crystal and "shatter" or "vanish", enemy.x, enemy.y + 9, 0.32)
+    if crystal and enemy.hp == 0 then
+        local left = 0
+        for i, other in ipairs(state.enemies) do
+            if M.level(state).enemies[i].kind == "crystal" and other.hp > 0 then left = left + 1 end
+        end
+        notify(state, left > 0 and "Кристалл разбит   ·   осталось " .. left or M.level(state).unshielded)
+    end
+    return true
 end
 
 local function deal(state, enemy, damage, id)
-    if id == "ice" then enemy.slow = 2 end
-    hurt_enemy(state, enemy, damage)
+    if hurt_enemy(state, enemy, damage) and id == "ice" then enemy.slow = 2 end
 end
 
 local function visible(state, level, x, y, target_x, target_y)
@@ -315,9 +368,10 @@ end
 local function advance_enemies(state, level, dt)
     local player = state.player
     for i, enemy in ipairs(state.enemies) do
-        if enemy.hp > 0 then
+        local foe = M.foe(level.enemies[i])
+        if foe.ward and M.shielded(state, enemy) then foe = foe.ward end
+        if enemy.hp > 0 and foe.reach then
             local archer = level.enemies[i].kind == "archer"
-            local foe = M.foe(level.enemies[i])
             enemy.hit = math.max(0, enemy.hit - dt)
             enemy.slow = math.max(0, enemy.slow - dt)
             enemy.wait = math.max(0, enemy.wait - dt)
@@ -330,6 +384,7 @@ local function advance_enemies(state, level, dt)
                     state.darts[#state.darts + 1] = { x = enemy.x, y = enemy.y, dx = ux, dy = uy, life = 1.6 }
                     enemy.wait = foe.rest
                 elseif enemy.attack == 0 then
+                    if foe.burst then effect(state, "ward", enemy.x, enemy.y, 0.45) end
                     if reach < foe.area and visible(state, level, enemy.x, enemy.y, player.x, player.y) then
                         hurt_player(state, foe.damage)
                     end
@@ -420,9 +475,17 @@ function M.step(state, dt, dx, dy)
         if dx ~= 0 then player.facing = dx > 0 and 1 or -1 end
         move(state, level, player, dx * 172 * dt, dy * 172 * dt, 11, false)
     end
+    if player.dash == 0 then
+        for i, slab in ipairs(slabs(level)) do
+            if M.slab(state, i) == "solid" and touches(slab, player.x, player.y, 0) then
+                state.slabs[i] = state.time
+                if slab.fake then notify(state, level.cracked) end
+            end
+        end
+    end
     if not hits(level.gaps, player.x, player.y, 11) then
         player.safe_x, player.safe_y = player.x, player.y
-    elseif player.dash == 0 then
+    elseif player.dash == 0 and not on_slab(state, level, player.x, player.y) then
         player.hurt = 0
         hurt_player(state, 20)
         player.x, player.y = player.safe_x, player.safe_y
@@ -500,9 +563,17 @@ function M.restore(data)
             "hurt", "dash", "dash_cd", "dash_x", "dash_y" })
         or not valid_progress(data.progress) or not valid_progress(data.checkpoint) then return nil end
     local level = M.level(data)
+    if data.slabs == nil then
+        data.slabs = {}
+        for i = 1, #slabs(level) do data.slabs[i] = -10 end
+    end
+    if data.status == "play" and type(data.enemies) == "table" and #data.enemies ~= #level.enemies then
+        return fresh_attempt(data.checkpoint)
+    end
     if type(data.enemies) ~= "table" or #data.enemies ~= #level.enemies
         or type(data.shots) ~= "table" or type(data.darts) ~= "table" or type(data.cooldowns) ~= "table"
         or type(data.plates) ~= "table" or #data.plates ~= #level.plates
+        or type(data.slabs) ~= "table" or #data.slabs ~= #slabs(level)
         or type(data.reward_found) ~= "boolean" then return nil end
     if data.status ~= "play" and data.status ~= "dead"
         and data.status ~= "upgrade" and data.status ~= "complete" then return nil end
@@ -512,8 +583,10 @@ function M.restore(data)
     for _, dart in ipairs(data.darts) do
         if not has_numbers(dart, { "x", "y", "dx", "dy", "life" }) then return nil end
     end
-    for _, time in ipairs(data.plates) do
-        if type(time) ~= "number" or time ~= time then return nil end
+    for _, list in ipairs({ data.plates, data.slabs }) do
+        for _, time in ipairs(list) do
+            if type(time) ~= "number" or time ~= time then return nil end
+        end
     end
     for _, shot in ipairs(data.shots) do
         if not has_numbers(shot, { "x", "y", "dx", "dy", "damage", "life" }) or not M.spells[shot.id] then return nil end

@@ -1,0 +1,4 @@
+sound: "/audio/bite.ogg"
+looping: 0
+group: "sfx"
+gain: 0.42

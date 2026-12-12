@@ -20,6 +20,24 @@ local function restore(saved)
     return run.restore(data)
 end
 
+local function settings_path()
+    return sys.get_save_file("the_magic", "settings")
+end
+
+function M.load_settings()
+    local ok, saved = pcall(sys.load, settings_path())
+    saved = ok and type(saved) == "table" and saved or {}
+    local function volume(value)
+        if type(value) ~= "number" or value ~= value then return 1 end
+        return math.max(0, math.min(1, value))
+    end
+    return { music = volume(saved.music), sfx = volume(saved.sfx) }
+end
+
+function M.save_settings(settings)
+    pcall(sys.save, settings_path(), settings)
+end
+
 function M.open()
     local store = { generation = 0, index = 2 }
     for index = 1, 2 do

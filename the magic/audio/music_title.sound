@@ -1,0 +1,4 @@
+sound: "/audio/music_title.ogg"
+looping: 1
+group: "music"
+gain: 0.45
